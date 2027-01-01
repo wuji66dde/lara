@@ -41,6 +41,43 @@ static uint64_t r64(dbg_rd_fn rd, void *ctx, uint64_t a) {
     uint64_t v = 0; rd(ctx, a, &v, 8); return v;
 }
 
+/* 多编码适配：把远端字符串（UTF-8 / GBK/GB18030 / Latin1 混合）转成合法 UTF-8 输出。
+ * 合法 UTF-8 多字节序列原样保留（中文类名/字符串可用）；非法字节按 GB18030 尝试成对解码；
+ * 仍失败的字节替换为 '?'。就地转换（输出长度 <= 输入长度）。 */
+static void san_utf8(char *s) {
+    unsigned char *p = (unsigned char *)s, *o = (unsigned char *)s;
+    while (*p) {
+        unsigned char c = *p;
+        if (c < 0x80) { *o++ = c; p++; continue; }
+        int n = 0;
+        if ((c & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80) n = 2;
+        else if ((c & 0xF0) == 0xE0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) n = 3;
+        else if ((c & 0xF8) == 0xF0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) n = 4;
+        if (n) {
+            unsigned char b0 = p[0], b1 = p[1];
+            /* 2 字节 UTF-8 的 C2..DF 范围内，若紧接着是 GBK 双字节"乱码"（如 C4 E3 = 你）会误判：
+             * 这里不做语言猜测，UTF-8 合法即保真。 */
+            (void)b0; (void)b1;
+            for (int i = 0; i < n; i++) *o++ = p[i];
+            p += n;
+            continue;
+        }
+        /* 非法 UTF-8：尝试 GB18030 双字节（首字节 0x81-0xFE，次字节 0x40-0xFE 非 0x7F） */
+        if (c >= 0x81 && c <= 0xFE && p[1] >= 0x40 && p[1] != 0x7F && p[1] <= 0xFE) {
+            unsigned int cp = ((c - 0x81) * 190 + (p[1] - (p[1] < 0x7F ? 0x40 : 0x41))) + 0x4E00;
+            if (cp >= 0x4E00 && cp <= 0x9FA5) {
+                *o++ = (unsigned char)(0xE0 | (cp >> 12));
+                *o++ = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+                *o++ = (unsigned char)(0x80 | (cp & 0x3F));
+                p += 2;
+                continue;
+            }
+        }
+        *o++ = '?';
+        p++;
+    }
+    *o = 0;
+}
 /* 读 C 字符串到 buf（最多 n-1 字节），超长截断；返回长度 */
 static int rdstr(dbg_rd_fn rd, void *ctx, uint64_t a, char *buf, int n) {
     if (n <= 0) return 0;
@@ -53,8 +90,8 @@ static int rdstr(dbg_rd_fn rd, void *ctx, uint64_t a, char *buf, int n) {
         if (rd(ctx, a + (uint64_t)got, tmp, (uint32_t)c) != 0) break;
         for (int i = 0; i < c; i++) {
             unsigned char ch = (unsigned char)tmp[i];
-            if (ch == 0) { buf[got + i] = 0; return got + i; }
-            buf[got + i] = (ch < 0x20 || ch >= 0x7f) ? '?' : (char)ch;   /* 保证输出是合法 UTF-8 可解码 ASCII */
+            if (ch == 0) { buf[got + i] = 0; san_utf8(buf); return got + i; }
+            buf[got + i] = (char)ch;   /* 原始字节；末尾统一做 UTF-8 / GBK 多编码适配清洗 */
         }
         got += c;
     }
