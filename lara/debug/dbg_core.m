@@ -73,6 +73,15 @@ void dbg_global_unlock(void) { pthread_mutex_unlock(&g_lock); }
 
 /* ---------- 页映射工具（调用者须持锁） ---------- */
 
+static int g_map_skip = 0;
+
+static struct vmshmem dbg_map_page_safe(uint64_t vmMap, uint64_t addr) {
+    struct vmshmem s;
+    memset(&s, 0, sizeof(s));
+    @try { s = vmmapremotepage(vmMap, addr); }
+    @catch (NSException *e) { s.used = 0; s.localAddress = 0; s.port = 0; g_map_skip++; }
+    return s;
+}
 static void dbg_page_unmap(struct vmshmem *s) {
     if (!s || !s->used) return;
     if (s->localAddress) mach_vm_deallocate(mach_task_self_, s->localAddress, DBG_PAGE);
@@ -99,7 +108,7 @@ static int dbg_mem_read_locked(uint64_t addr, void *buf, uint32_t len) {
         uint32_t chunk  = DBG_PAGE - off;
         if (chunk > len - done) chunk = len - done;
 
-        struct vmshmem s = vmmapremotepage(g_ctx.vmMap, page);
+        struct vmshmem s = dbg_map_page_safe(g_ctx.vmMap, page);
         if (!s.used) {
             memset(out + done, 0, chunk);   /* 不可映射页：填 0 并继续（部分读） */
             failed++;
@@ -131,7 +140,7 @@ static int dbg_mem_write_locked(uint64_t addr, const void *buf, uint32_t len) {
         uint32_t chunk = DBG_PAGE - off;
         if (chunk > len - done) chunk = len - done;
 
-        struct vmshmem s = vmmapremotepage(g_ctx.vmMap, page);
+        struct vmshmem s = dbg_map_page_safe(g_ctx.vmMap, page);
         if (!s.used) return -3;
         memcpy((void *)(uintptr_t)(s.localAddress + off), in + done, chunk);
         dbg_page_unmap(&s);
@@ -381,7 +390,7 @@ static void dbg_scan_modules_locked(void) {
             uint64_t rs = g_rstart[i], re = g_rend[i];
             if (re - rs < 0x1000) continue;
             uint64_t page = rs & ~((uint64_t)DBG_PAGE - 1);
-            struct vmshmem s = vmmapremotepage(g_ctx.vmMap, page);
+            struct vmshmem s = dbg_map_page_safe(g_ctx.vmMap, page);
             if (!s.used) continue;
             uint32_t magic = *(volatile uint32_t *)(uintptr_t)(s.localAddress + (rs - page));
             dbg_page_unmap(&s);
@@ -435,7 +444,7 @@ int dbg_search_start(uint64_t start, uint64_t end, int type, const void *val, in
 
         uint64_t page = rs & ~((uint64_t)DBG_PAGE - 1);
         while (page < re && g_sres_count < DBG_SEARCH_MAX) {
-            struct vmshmem s = vmmapremotepage(g_ctx.vmMap, page);
+            struct vmshmem s = dbg_map_page_safe(g_ctx.vmMap, page);
             if (s.used) {
                 uint64_t ps = (rs > page) ? rs : page;
                 uint64_t pe = (re < page + DBG_PAGE) ? re : page + DBG_PAGE;
@@ -594,7 +603,7 @@ int dbg_search_start_ex(uint64_t start, uint64_t end, int type, int cmp,
         while (page < re && g_sres_count < DBG_SEARCH_MAX && !g_search_cancel) {
             int okmap = 0;
             dbg_global_lock();
-            struct vmshmem s = vmmapremotepage(vmMap, page);
+            struct vmshmem s = dbg_map_page_safe(vmMap, page);
             if (s.used) {
                 memcpy(buf, (const void *)(uintptr_t)s.localAddress, DBG_PAGE);
                 okmap = 1;
@@ -741,7 +750,7 @@ int dbg_search_bytes(uint64_t start, uint64_t end, const uint8_t *pat, const uin
         while (page < re && g_sres_count < DBG_SEARCH_MAX && !g_search_cancel) {
             int okmap = 0;
             dbg_global_lock();
-            struct vmshmem s = vmmapremotepage(vmMap, page);
+            struct vmshmem s = dbg_map_page_safe(vmMap, page);
             if (s.used) {
                 memcpy(buf, (const void *)(uintptr_t)s.localAddress, DBG_PAGE);
                 okmap = 1;
