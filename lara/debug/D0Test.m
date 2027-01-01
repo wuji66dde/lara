@@ -8,7 +8,7 @@
 //   - vmmapremotepage 返回的 port 之前没 dealloc（泄漏）→ 统一 d0_unmap
 //   - 远程写候选页跳过 Mach-O 头（0xfeedfacf 等）
 //   - 尝试次数上限（attempts <= 16），失败也计数，避免遍历整表 O(n^2)
-//   - 全局互斥，防止两次测试并发（vmcreateshmemwithobj 会写自身 vm_map entry）
+//   - 全局互斥（改用 dbg_core 的 dbg_global_lock），防止并发
 //
 
 #import <Foundation/Foundation.h>
@@ -17,7 +17,6 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
-#include <pthread.h>
 #include <sys/stat.h>
 #include <mach/mach.h>
 
@@ -25,6 +24,7 @@
 #include "offsets.h"
 #include "utils.h"
 #include "vm.h"
+#include "dbg_core.h"
 
 extern kern_return_t mach_vm_deallocate(task_t task, mach_vm_address_t addr, mach_vm_size_t size);
 
@@ -33,7 +33,6 @@ extern kern_return_t mach_vm_deallocate(task_t task, mach_vm_address_t addr, mac
 
 static char g_d0log[D0_LOG_CAP];
 static int  g_d0len = 0;
-static pthread_mutex_t g_d0_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void L(const char *fmt, ...) {
     char buf[1024];
@@ -172,7 +171,7 @@ static void d0_remote_write(pid_t pid) {
 /* ---------- 入口 ---------- */
 
 void d0_run_all(pid_t target_pid) {
-    pthread_mutex_lock(&g_d0_lock);
+    dbg_global_lock();
 
     g_d0len = 0;
     g_d0log[0] = 0;
@@ -183,7 +182,7 @@ void d0_run_all(pid_t target_pid) {
     L("self pid=%d target pid=%d ds_is_ready=%d", getpid(), target_pid, (int)ds_is_ready());
     if (!ds_is_ready()) {
         L("exploit 未就绪：请先 Run Exploit -> Initialize System");
-        pthread_mutex_unlock(&g_d0_lock);
+        dbg_global_unlock();
         return;
     }
 
@@ -203,7 +202,7 @@ void d0_run_all(pid_t target_pid) {
                                                               error:&err];
     L("save %s -> %s", path.UTF8String, wok ? "ok" : (err ? err.localizedDescription.UTF8String : "failed"));
 
-    pthread_mutex_unlock(&g_d0_lock);
+    dbg_global_unlock();
 }
 
 const char *d0_result_log(void) {

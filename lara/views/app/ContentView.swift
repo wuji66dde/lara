@@ -32,6 +32,7 @@ struct ContentView: View {
                 DebugSection
                 InlineLogsSection
                 Section {
+                    NavigationLink("调试器 (DBG)", destination: DebugView())
                     NavigationLink("D0 验证", destination: D0TestView())
                 }
             }
