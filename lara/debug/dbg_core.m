@@ -82,6 +82,8 @@ static struct vmshmem dbg_map_page_safe(uint64_t vmMap, uint64_t addr) {
     @catch (NSException *e) { s.used = 0; s.localAddress = 0; s.port = 0; g_map_skip++; }
     return s;
 }
+int dbg_map_skipped(void) { return g_map_skip; }
+
 static void dbg_page_unmap(struct vmshmem *s) {
     if (!s || !s->used) return;
     if (s->localAddress) mach_vm_deallocate(mach_task_self_, s->localAddress, DBG_PAGE);
@@ -580,12 +582,14 @@ int dbg_search_start_ex(uint64_t start, uint64_t end, int type, int cmp,
     dbg_global_lock();
     if (!g_ctx.valid) { dbg_global_unlock(); g_search_busy = 0; return -1; }
     vmMap = g_ctx.vmMap;
-    vmmapiterateentries(vmMap, ^(uint64_t s, uint64_t e, uint64_t entry, BOOL *stop) {
-        if (rcount >= DBG_MAX_REGIONS) { *stop = YES; return; }
-        if (s == 0 || s >= 0xffffff8000000000ULL) return;
-        if (e <= s) return;
-        rss[rcount] = s; ree[rcount] = e; rcount++;
-    });
+    @try {
+        vmmapiterateentries(vmMap, ^(uint64_t s, uint64_t e, uint64_t entry, BOOL *stop) {
+            if (rcount >= DBG_MAX_REGIONS) { *stop = YES; return; }
+            if (s == 0 || s >= 0xffffff8000000000ULL) return;
+            if (e <= s) return;
+            rss[rcount] = s; ree[rcount] = e; rcount++;
+        });
+    } @catch (NSException *e) { g_map_skip++; }
     g_sres_count = 0;
     dbg_global_unlock();
 
@@ -727,12 +731,14 @@ int dbg_search_bytes(uint64_t start, uint64_t end, const uint8_t *pat, const uin
     dbg_global_lock();
     if (!g_ctx.valid) { dbg_global_unlock(); g_search_busy = 0; free(pbuf); free(mbuf); return -1; }
     vmMap = g_ctx.vmMap;
-    vmmapiterateentries(vmMap, ^(uint64_t s, uint64_t e, uint64_t entry, BOOL *stop) {
-        if (rcount >= DBG_MAX_REGIONS) { *stop = YES; return; }
-        if (s == 0 || s >= 0xffffff8000000000ULL) return;
-        if (e <= s) return;
-        rss[rcount] = s; ree[rcount] = e; rcount++;
-    });
+    @try {
+        vmmapiterateentries(vmMap, ^(uint64_t s, uint64_t e, uint64_t entry, BOOL *stop) {
+            if (rcount >= DBG_MAX_REGIONS) { *stop = YES; return; }
+            if (s == 0 || s >= 0xffffff8000000000ULL) return;
+            if (e <= s) return;
+            rss[rcount] = s; ree[rcount] = e; rcount++;
+        });
+    } @catch (NSException *e) { g_map_skip++; }
     g_sres_count = 0;
     dbg_global_unlock();
 

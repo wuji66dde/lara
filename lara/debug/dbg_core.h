@@ -79,6 +79,7 @@ int      dbg_search_next_ex(int type, int cmp, const void *val, const void *val2
 int      dbg_search_busy(void);
 int      dbg_search_progress(void);
 void     dbg_search_cancel(void);
+int      dbg_map_skipped(void);
 
 #ifdef __cplusplus
 }

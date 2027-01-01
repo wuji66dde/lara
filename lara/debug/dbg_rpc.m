@@ -102,7 +102,7 @@ static NSDictionary *handleReq(NSDictionary *req) {
             res[@"threads"] = @(dbg_thread_count());
             res[@"search"] = @(dbg_search_count());
             res[@"bp"] = @(dbg_bp_count());
-            res[@"modules"] = @(dbg_module_count());
+            res[@"modules"] = @(dbg_module_count()); res[@"skipped"] = @(dbg_map_skipped());
         } else if ([cmd isEqualToString:@"attach"]) {
             int r = dbg_attach_pid((pid_t)numOf(a[@"pid"]));
             res[@"attached"] = @(r == 0 ? 1 : 0);
