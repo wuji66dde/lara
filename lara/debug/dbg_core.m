@@ -392,10 +392,17 @@ static void dbg_scan_modules_locked(void) {
             uint64_t rs = g_rstart[i], re = g_rend[i];
             if (re - rs < 0x1000) continue;
             uint64_t page = rs & ~((uint64_t)DBG_PAGE - 1);
-            struct vmshmem s = dbg_map_page_safe(g_ctx.vmMap, page);
-            if (!s.used) continue;
-            uint32_t magic = *(volatile uint32_t *)(uintptr_t)(s.localAddress + (rs - page));
-            dbg_page_unmap(&s);
+            uint32_t magic = 0;
+            struct vmshmem s = dbg_map_page_safe(g_ctx.vmMap, rs);
+            if (s.used) {
+                magic = *(volatile uint32_t *)(uintptr_t)(s.localAddress + (uint32_t)(rs & (DBG_PAGE - 1)));
+                dbg_page_unmap(&s);
+            } else {
+                struct vmshmem s2 = dbg_map_page_safe(g_ctx.vmMap, page);
+                if (!s2.used) continue;
+                magic = *(volatile uint32_t *)(uintptr_t)(s2.localAddress + (rs - page));
+                dbg_page_unmap(&s2);
+            }
             if (magic == 0xfeedfacf || magic == 0xfeedface || magic == 0xcafebabe || magic == 0xbebafeca) {
                 g_mod_base[g_mod_count] = rs;
                 g_mod_size[g_mod_count] = re - rs;
