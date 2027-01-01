@@ -542,7 +542,9 @@ int dbg_search_start_ex(uint64_t start, uint64_t end, int type, int cmp,
 
     g_search_busy = 1; g_search_cancel = 0; g_search_pct = 0;
 
-    uint64_t rss[DBG_MAX_REGIONS], ree[DBG_MAX_REGIONS];
+    uint64_t *rss = (uint64_t *)malloc(sizeof(uint64_t) * DBG_MAX_REGIONS);
+    uint64_t *ree = (uint64_t *)malloc(sizeof(uint64_t) * DBG_MAX_REGIONS);
+    if (!rss || !ree) { free(rss); free(ree); g_search_busy = 0; return -9; }
     __block int rcount = 0;
     uint64_t vmMap = 0;
 
@@ -601,6 +603,7 @@ int dbg_search_start_ex(uint64_t start, uint64_t end, int type, int cmp,
         }
     }
     free(buf);
+    free(rss); free(ree);
 
     dbg_global_lock();
     int n = g_sres_count;
@@ -687,7 +690,9 @@ int dbg_search_bytes(uint64_t start, uint64_t end, const uint8_t *pat, const uin
 
     g_search_busy = 1; g_search_cancel = 0; g_search_pct = 0;
 
-    uint64_t rss[DBG_MAX_REGIONS], ree[DBG_MAX_REGIONS];
+    uint64_t *rss = (uint64_t *)malloc(sizeof(uint64_t) * DBG_MAX_REGIONS);
+    uint64_t *ree = (uint64_t *)malloc(sizeof(uint64_t) * DBG_MAX_REGIONS);
+    if (!rss || !ree) { free(rss); free(ree); g_search_busy = 0; return -9; }
     __block int rcount = 0;
     uint64_t vmMap = 0;
     dbg_global_lock();
@@ -745,7 +750,7 @@ int dbg_search_bytes(uint64_t start, uint64_t end, const uint8_t *pat, const uin
             page += DBG_PAGE;
         }
     }
-    free(buf); free(pbuf); free(mbuf);
+    free(buf); free(pbuf); free(mbuf); free(rss); free(ree);
     dbg_global_lock();
     int n = g_sres_count;
     dbg_global_unlock();
