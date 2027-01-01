@@ -201,7 +201,10 @@ static int dbg_mem_write_locked(uint64_t addr, const void *buf, uint32_t len) {
         uint32_t chunk = DBG_PAGE - off;
         if (chunk > len - done) chunk = len - done;
 
-        struct vmshmem s = dbg_map_page_safe(g_ctx.vmMap, page);
+                @try {
+            uint64_t ent = vmmapfindentry(g_ctx.vmMap, page);
+            if (ent) { struct vmmapentry e; memset(&e, 0, sizeof(e)); ds_kreadbuf(ent, &e, sizeof(e)); if (e.is_shared) return -6; }
+        } @catch (NSException *ex) {}struct vmshmem s = dbg_map_page_safe(g_ctx.vmMap, page);
         if (!s.used) return -3;
         memcpy((void *)(uintptr_t)(s.localAddress + off), in + done, chunk);
         dbg_page_unmap(&s);
