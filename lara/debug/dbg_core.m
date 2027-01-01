@@ -57,6 +57,7 @@ static int      g_thread_count = 0;
 static uint64_t g_rstart[DBG_MAX_REGIONS];
 static uint64_t g_rend[DBG_MAX_REGIONS];
 static uint64_t g_rmap[DBG_MAX_REGIONS];
+static uint64_t g_rentry[DBG_MAX_REGIONS];
 static int      g_rcount = 0;
 
 static dbg_bp_t g_bps[DBG_MAX_BP];
@@ -164,17 +165,30 @@ static int dbg_kobj_read_map_locked(uint64_t vmMap, uint64_t addr, uint8_t *out,
     }
 }
 
-static int dbg_in_regions(uint64_t a) {
-    for (int i = 0; i < g_rcount; i++) if (a >= g_rstart[i] && a < g_rend[i]) return 1;
-    return 0;
+/* 找到包含 a 的快照区间索引；-1 = 不在任何区间 */
+static int dbg_region_idx(uint64_t a) {
+    for (int i = 0; i < g_rcount; i++) if (a >= g_rstart[i] && a < g_rend[i]) return i;
+    return -1;
 }
 
 static struct vmshmem dbg_map_page_safe(uint64_t vmMap, uint64_t addr) {
     struct vmshmem s;
     memset(&s, 0, sizeof(s));
-    /* 安全闸：只对 attach 时快照区间内的地址做 vmmapremotepage。
-       垃圾/越界地址直接跳过，避免对 submap/kernel_object/无效 entry 调 vmmapremotepage 伤到目标 vm_map。 */
-    if (vmMap == g_ctx.vmMap && !dbg_in_regions(addr)) { atomic_fetch_add(&g_map_skip, 1); return s; }
+    /* 安全闸1：只对 attach 时快照区间内的地址做 vmmapremotepage（垃圾/越界地址直接跳过） */
+    int ri = -1;
+    if (vmMap == g_ctx.vmMap) {
+        ri = dbg_region_idx(addr);
+        if (ri < 0) { atomic_fetch_add(&g_map_skip, 1); return s; }
+    }
+    /* 安全闸2：该地址所属 entry 若是 submap / kernel_object，vmmapremotepage 会改写我们自己的 vm_map（崩溃源），直接跳过 */
+    if (ri >= 0 && g_rentry[ri]) {
+        @try {
+            struct vmmapentry e;
+            memset(&e, 0, sizeof(e));
+            ds_kreadbuf(g_rentry[ri], &e, sizeof(e));
+            if (e.is_sub_map || e.vme_kernel_object) { atomic_fetch_add(&g_map_skip, 1); return s; }
+        } @catch (NSException *ex) { atomic_fetch_add(&g_map_skip, 1); return s; }
+    }
     @try { s = vmmapremotepage(vmMap, addr); }
     @catch (NSException *e) { s.used = 0; s.localAddress = 0; s.port = 0; g_map_skip++; }
     return s;
@@ -316,6 +330,7 @@ int dbg_attach_pid(pid_t pid) {
                             g_rstart[g_rcount] = start;
                             g_rend[g_rcount]   = end;
                             g_rmap[g_rcount]   = vmMap;
+                            g_rentry[g_rcount] = entry;
                             g_rcount++;
                         });
                         dbg_expand_submaps();
@@ -525,7 +540,7 @@ static void dbg_expand_submaps(void) {
             vmmapiterateentries(sub, ^(uint64_t s, uint64_t en, uint64_t ent2, BOOL *stop) {
                 if (g_rcount >= DBG_MAX_REGIONS) { *stop = YES; return; }
                 if (s == 0 || s >= 0xffffff8000000000ULL || en <= s) return;
-                g_rstart[g_rcount] = s; g_rend[g_rcount] = en; g_rmap[g_rcount] = sub; g_rcount++;
+                g_rstart[g_rcount] = s; g_rend[g_rcount] = en; g_rmap[g_rcount] = sub; g_rentry[g_rcount] = ent2; g_rcount++;
             });
         } @catch (NSException *ex) { g_skip_submap++; }
     }
