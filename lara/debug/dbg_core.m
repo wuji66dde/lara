@@ -45,6 +45,7 @@ typedef struct {
 } dbg_bp_t;
 
 static dbg_ctx_t g_ctx;
+static int g_attach_stage = 0;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static uint64_t g_threads[DBG_MAX_THREADS];
@@ -160,23 +161,23 @@ int dbg_attach_pid(pid_t pid) {
     if (pid <= 0) rc = -10;
     else {
         @try {
-            uint64_t proc = procbypid(pid);
+            g_attach_stage = 2; uint64_t proc = procbypid(pid);
             if (!proc) rc = -11;
             else {
-                uint64_t task = taskbyproc(proc);
+                g_attach_stage = 3; uint64_t task = taskbyproc(proc);
                 if (!task || ((task & 0xffff000000000000ULL) != 0xffff000000000000ULL)) rc = -12;
                 else {
-                    uint64_t vmMap = task_get_vm_map(task);
+                    g_attach_stage = 4; uint64_t vmMap = task_get_vm_map(task);
                     if (!vmMap || ((vmMap & 0xffff000000000000ULL) != 0xffff000000000000ULL)) rc = -13;
                     else {
                         g_ctx.valid = 1; g_ctx.pid = pid; g_ctx.proc = proc; g_ctx.task = task; g_ctx.vmMap = vmMap;
-                        uint64_t cur = ds_kread64(task + off_task_threads_next);
+                        g_attach_stage = 5; uint64_t cur = ds_kread64(task + off_task_threads_next);
                         int guard = 0;
                         while (cur && ((cur & 0xffff000000000000ULL) == 0xffff000000000000ULL) && g_thread_count < DBG_MAX_THREADS && guard++ < 1024) {
                             g_threads[g_thread_count++] = cur;
                             cur = ds_kread64(cur + off_thread_task_threads_next);
                         }
-                        vmmapiterateentries(vmMap, ^(uint64_t start, uint64_t end, uint64_t entry, BOOL *stop) {
+                        g_attach_stage = 6; vmmapiterateentries(vmMap, ^(uint64_t start, uint64_t end, uint64_t entry, BOOL *stop) {
                             if (g_rcount >= DBG_MAX_REGIONS) { *stop = YES; return; }
                             if (start == 0 || start >= 0xffffff8000000000ULL) return;
                             if (end <= start) return;
@@ -184,13 +185,13 @@ int dbg_attach_pid(pid_t pid) {
                             g_rend[g_rcount]   = end;
                             g_rcount++;
                         });
-                        dbg_scan_modules_locked();
+                        g_attach_stage = 7; dbg_scan_modules_locked();
                         g_sres_count = 0;
                     }
                 }
             }
         } @catch (NSException *e) {
-            NSString *msg = [NSString stringWithFormat:@"reason: %@\ncallStack:\n%@\n", e.reason, [[NSThread callStackSymbols] componentsJoinedByString:@"\n"]];
+            NSString *msg = [NSString stringWithFormat:@"stage: %d\nreason: %@\ncallStack:\n%@\n", g_attach_stage, e.reason, [[NSThread callStackSymbols] componentsJoinedByString:@"\n"]];
             fprintf(stderr, "[DBG] attach exception: %s\n", msg.UTF8String);
             mkdir("/var/mobile/Media/lara-dbg", 0777);
             [msg writeToFile:@"/var/mobile/Media/lara-dbg/dbg_exc.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
