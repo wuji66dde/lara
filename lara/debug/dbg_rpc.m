@@ -81,6 +81,15 @@ static NSArray *searchListJSON(int maxN) {
     return arr;
 }
 
+static uint64_t default_end_for(uint64_t start) {
+    int n = dbg_region_count();
+    for (int i = 0; i < n; i++) {
+        uint64_t s = 0, e = 0;
+        if (dbg_region_at(i, &s, &e) == 0 && start >= s && start < e) return e;
+    }
+    return start + 0x1000000ULL;
+}
+
 static NSDictionary *handleReq(NSDictionary *req) {
     NSString *cmd = req[@"cmd"];
     NSDictionary *a = req[@"args"];
@@ -179,7 +188,7 @@ static NSDictionary *handleReq(NSDictionary *req) {
                 int r;
                 if ([cmd isEqualToString:@"search"]) {
                     uint64_t st = numOf(a[@"start"]);
-                    uint64_t en = (a[@"end"] == nil) ? UINT64_MAX : numOf(a[@"end"]);
+                    uint64_t en = (a[@"end"] == nil) ? default_end_for(st) : numOf(a[@"end"]);
                     r = dbg_search_start_ex(st, en, type, cmp, v1, v2, sz, align);
                 } else {
                     r = dbg_search_next_ex(type, cmp, v1, v2, sz, align);
@@ -230,7 +239,7 @@ static NSDictionary *handleReq(NSDictionary *req) {
                     }
                 }
                 uint64_t st = numOf(a[@"start"]);
-                uint64_t en = (a[@"end"] == nil) ? UINT64_MAX : numOf(a[@"end"]);
+                uint64_t en = (a[@"end"] == nil) ? default_end_for(st) : numOf(a[@"end"]);
                 int r = dbg_search_bytes(st, en, (const uint8_t *)pd.bytes, (const uint8_t *)md.bytes, (int)pd.length, (int)numOf(a[@"align"]));
                 res[@"count"] = @(r); res[@"list"] = searchListJSON(200);
             }

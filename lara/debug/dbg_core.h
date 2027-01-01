@@ -80,6 +80,7 @@ int      dbg_search_busy(void);
 int      dbg_search_progress(void);
 void     dbg_search_cancel(void);
 int      dbg_map_skipped(void);
+void     dbg_skip_stats(int *submap, int *kobj, int *shared, int *other);
 
 #ifdef __cplusplus
 }

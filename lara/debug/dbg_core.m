@@ -128,6 +128,13 @@ static struct vmshmem dbg_map_page_safe(uint64_t vmMap, uint64_t addr) {
     return s;
 }
 int dbg_map_skipped(void) { return g_map_skip; }
+
+void dbg_skip_stats(int *submap, int *kobj, int *shared, int *other) {
+    if (submap) *submap = (int)g_skip_submap;
+    if (kobj) *kobj = (int)g_skip_kobj;
+    if (shared) *shared = (int)g_skip_shared;
+    if (other) *other = (int)g_skip_other;
+}
 static void dbg_write_skip_log(void) {
     mkdir("/var/mobile/Media/lara-dbg", 0777);
     NSString *s = [NSString stringWithFormat:@"skipped=%d submap=%d kernel_object=%d shared=%d other=%d\n", (int)g_map_skip, (int)g_skip_submap, (int)g_skip_kobj, (int)g_skip_shared, (int)g_skip_other];

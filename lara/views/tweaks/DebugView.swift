@@ -238,7 +238,9 @@ struct DebugView: View {
         refreshRegions()
         refreshBps()
         refreshModules()
-        skippedText = "跳过 \(dbg_map_skipped()) 页"
+        var skA: Int32 = 0, skB: Int32 = 0, skC: Int32 = 0, skD: Int32 = 0
+        dbg_skip_stats(&skA, &skB, &skC, &skD)
+        skippedText = "跳过 \(dbg_map_skipped()) 页（submap \(skA) / kobj \(skB) / shared \(skC) / other \(skD)）"
     }
 
     private func refreshThreads() {
