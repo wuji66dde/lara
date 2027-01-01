@@ -60,6 +60,7 @@ static void dbg_scan_modules_locked(void);
 
 static uint64_t g_sres[DBG_SEARCH_MAX];
 static int      g_sres_count = 0;
+static uint8_t  g_sres_prev[DBG_SEARCH_MAX][8];
 
 static uint64_t g_mod_base[256];
 static uint64_t g_mod_size[256];
@@ -439,3 +440,148 @@ int dbg_search_get(int idx, uint64_t *addr) {
 }
 
 void dbg_search_reset(void) { g_sres_count = 0; }
+
+/* ---------- 扩展搜索：比较 / 模糊 / 对齐 ---------- */
+
+static int64_t dbg_i(const uint8_t *p, int type) {
+    switch (type) {
+        case 0: return (int8_t)p[0];
+        case 1: { int16_t v; memcpy(&v, p, 2); return v; }
+        case 2: { int32_t v; memcpy(&v, p, 4); return v; }
+        default: { int64_t v; memcpy(&v, p, 8); return v; }
+    }
+}
+
+static double dbg_d(const uint8_t *p, int type) {
+    if (type == 4) { float f; memcpy(&f, p, 4); return (double)f; }
+    double d; memcpy(&d, p, 8); return d;
+}
+
+/* a=当前值 b=val c=val2(可 NULL)；返回 1 命中 */
+static int dbg_cmp_eval(int type, int cmp, const uint8_t *a, const uint8_t *b, const uint8_t *c) {
+    if (type <= 3) {
+        int64_t x = dbg_i(a, type), y = dbg_i(b, type), z = c ? dbg_i(c, type) : 0;
+        switch (cmp) {
+            case 0: return x == y;
+            case 1: return x != y;
+            case 2: return x > y;
+            case 3: return x < y;
+            case 4: return x >= y;
+            case 5: return x <= y;
+            case 6: return x >= y && x <= z;
+            case 7: { int64_t d = x - y; if (d < 0) d = -d; return d <= z; }
+            default: return 0;
+        }
+    } else {
+        double x = dbg_d(a, type), y = dbg_d(b, type), z = c ? dbg_d(c, type) : 0;
+        switch (cmp) {
+            case 0: return x == y;
+            case 1: return x != y;
+            case 2: return x > y;
+            case 3: return x < y;
+            case 4: return x >= y;
+            case 5: return x <= y;
+            case 6: return x >= y && x <= z;
+            case 7: { double d = x - y; if (d < 0) d = -d; return d <= z; }
+            default: return 0;
+        }
+    }
+}
+
+int dbg_search_start_ex(uint64_t start, uint64_t end, int type, int cmp,
+                        const void *val, const void *val2, int vlen, int align) {
+    dbg_global_lock();
+    if (!g_ctx.valid) { dbg_global_unlock(); return -1; }
+    int sz = dbg_val_size(type);
+    if (!sz || !val || vlen != sz) { dbg_global_unlock(); return -2; }
+    if (cmp < 0 || cmp > 7) { dbg_global_unlock(); return -3; }   /* 模糊只能用于 next */
+    if (align <= 0) align = 1;
+    if (align > 8) align = 8;
+
+    const uint8_t *vb = (const uint8_t *)val;
+    const uint8_t *v2 = (const uint8_t *)val2;
+
+    g_sres_count = 0;
+    for (int ri = 0; ri < g_rcount && g_sres_count < DBG_SEARCH_MAX; ri++) {
+        uint64_t rs = g_rstart[ri], re = g_rend[ri];
+        if (re <= start || rs >= end) continue;
+        if (rs < start) rs = start;
+        if (re > end)   re = end;
+
+        uint64_t page = rs & ~((uint64_t)DBG_PAGE - 1);
+        while (page < re && g_sres_count < DBG_SEARCH_MAX) {
+            struct vmshmem s = vmmapremotepage(g_ctx.vmMap, page);
+            if (s.used) {
+                uint64_t ps = (rs > page) ? rs : page;
+                uint64_t pe = (re < page + DBG_PAGE) ? re : page + DBG_PAGE;
+                int off0 = (int)(ps - page);
+                int offe = (int)(pe - page);
+                const uint8_t *base = (const uint8_t *)(uintptr_t)s.localAddress;
+                /* 对齐到绝对地址 % align == 0 */
+                int rem = (int)((page + (uint64_t)off0) % (uint64_t)align);
+                if (rem) off0 += align - rem;
+                for (int o = off0; o + sz <= offe; o += align) {
+                    if (dbg_cmp_eval(type, cmp, base + o, vb, v2)) {
+                        g_sres[g_sres_count] = page + (uint64_t)o;
+                        memcpy(g_sres_prev[g_sres_count], base + o, (size_t)sz);
+                        g_sres_count++;
+                        if (g_sres_count >= DBG_SEARCH_MAX) break;
+                    }
+                }
+                dbg_page_unmap(&s);
+            }
+            page += DBG_PAGE;
+        }
+    }
+
+    int n = g_sres_count;
+    dbg_global_unlock();
+    return n;
+}
+
+int dbg_search_next_ex(int type, int cmp, const void *val, const void *val2,
+                       int vlen, int align) {
+    (void)align;
+    dbg_global_lock();
+    if (!g_ctx.valid) { dbg_global_unlock(); return -1; }
+    int sz = dbg_val_size(type);
+    if (!sz) { dbg_global_unlock(); return -2; }
+    if (cmp < 8 && (!val || vlen != sz)) { dbg_global_unlock(); return -2; }
+
+    const uint8_t *vb = (const uint8_t *)val;
+    const uint8_t *v2 = (const uint8_t *)val2;
+    int n = 0;
+    uint8_t buf[8];
+
+    for (int i = 0; i < g_sres_count; i++) {
+        int hit = 0;
+        if (dbg_mem_read_locked(g_sres[i], buf, (uint32_t)sz) == 0) {
+            if (cmp <= 7) {
+                hit = dbg_cmp_eval(type, cmp, buf, vb, v2);
+            } else {
+                /* 模糊：与上一次快照比较（按类型数值比较） */
+                if (type <= 3) {
+                    int64_t cur = dbg_i(buf, type), prev = dbg_i(g_sres_prev[i], type);
+                    if (cmp == 8) hit = (cur != prev);
+                    else if (cmp == 9) hit = (cur > prev);
+                    else if (cmp == 10) hit = (cur < prev);
+                    else if (cmp == 11) hit = (cur == prev);
+                } else {
+                    double cur = dbg_d(buf, type), prev = dbg_d(g_sres_prev[i], type);
+                    if (cmp == 8) hit = (cur != prev);
+                    else if (cmp == 9) hit = (cur > prev);
+                    else if (cmp == 10) hit = (cur < prev);
+                    else if (cmp == 11) hit = (cur == prev);
+                }
+            }
+            if (hit) {
+                g_sres[n] = g_sres[i];
+                memcpy(g_sres_prev[n], buf, (size_t)sz);
+                n++;
+            }
+        }
+    }
+    g_sres_count = n;
+    dbg_global_unlock();
+    return n;
+}

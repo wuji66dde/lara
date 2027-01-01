@@ -25,6 +25,9 @@ struct DebugView: View {
 
     @State private var searchType: Int = 2
     @State private var searchValue: String = ""
+    @State private var searchValue2: String = ""
+    @State private var searchCmp: Int = 0
+    @State private var searchAlign: Int = 0
     @State private var searchStart: String = ""
     @State private var searchEnd: String = ""
     @State private var searchResults: [String] = []
@@ -109,7 +112,31 @@ struct DebugView: View {
                     Text("f64").tag(5)
                 }
                 .pickerStyle(.segmented)
+                Picker("比较", selection: $searchCmp) {
+                    Text("= EQ").tag(0)
+                    Text("!= NE").tag(1)
+                    Text("> GT").tag(2)
+                    Text("< LT").tag(3)
+                    Text(">= GE").tag(4)
+                    Text("<= LE").tag(5)
+                    Text("BETWEEN").tag(6)
+                    Text("RANGE ±δ").tag(7)
+                    Text("CHANGED").tag(8)
+                    Text("INCREASED").tag(9)
+                    Text("DECREASED").tag(10)
+                    Text("UNCHANGED").tag(11)
+                }
+                Picker("对齐", selection: $searchAlign) {
+                    Text("1").tag(0)
+                    Text("2").tag(2)
+                    Text("4").tag(4)
+                    Text("8").tag(8)
+                }
+                .pickerStyle(.segmented)
                 TextField("数值", text: $searchValue)
+                if searchCmp == 6 || searchCmp == 7 {
+                    TextField(searchCmp == 6 ? "第二个值（上限）" : "δ 差值", text: $searchValue2)
+                }
                 TextField("起始地址 hex（空=全部）", text: $searchStart)
                     .autocapitalization(.none)
                 TextField("结束地址 hex（空=全部）", text: $searchEnd)
@@ -312,14 +339,39 @@ struct DebugView: View {
         }
     }
 
+    private func makeValue2() -> (bytes: [UInt8], size: Int)? {
+        let s = searchValue2.trimmingCharacters(in: .whitespaces)
+        switch searchType {
+        case 0: guard let v = Int8(s) else { return nil }; return ([UInt8(bitPattern: v)], 1)
+        case 1: guard let v = Int16(s) else { return nil }; var le = v.littleEndian; return (withUnsafeBytes(of: &le) { Array($0) }, 2)
+        case 2: guard let v = Int32(s) else { return nil }; var le = v.littleEndian; return (withUnsafeBytes(of: &le) { Array($0) }, 4)
+        case 3: guard let v = Int64(s) else { return nil }; var le = v.littleEndian; return (withUnsafeBytes(of: &le) { Array($0) }, 8)
+        case 4: guard let v = Float(s) else { return nil }; var le = v.bitPattern.littleEndian; return (withUnsafeBytes(of: &le) { Array($0) }, 4)
+        case 5: guard let v = Double(s) else { return nil }; var le = v.bitPattern.littleEndian; return (withUnsafeBytes(of: &le) { Array($0) }, 8)
+        default: return nil
+        }
+    }
+
     private func doSearch() {
+        if searchCmp >= 8 {
+            searchInfo = "模糊（CHANGED/INCREASED/DECREASED/UNCHANGED）只能用于「再次筛选」"
+            return
+        }
         guard let (bytes, sz) = makeSearchValue() else { searchInfo = "数值无效"; return }
+        var bytes2 = [UInt8](repeating: 0, count: sz)
+        if searchCmp == 6 || searchCmp == 7 {
+            guard let (b2, s2) = makeValue2(), s2 == sz else { searchInfo = "第二个值无效"; return }
+            bytes2 = b2
+        }
         let start = parseHex(searchStart) ?? 0
         let end = parseHex(searchEnd) ?? UInt64.max
         searchInfo = "搜索中…"
         DispatchQueue.global().async {
             let r = bytes.withUnsafeBytes { p in
-                dbg_search_start(start, end, Int32(searchType), p.baseAddress, Int32(sz))
+                bytes2.withUnsafeBytes { p2 in
+                    dbg_search_start_ex(start, end, Int32(searchType), Int32(searchCmp),
+                                        p.baseAddress, p2.baseAddress, Int32(sz), Int32(searchAlign))
+                }
             }
             let n = Int(max(r, 0))
             var out: [String] = []
@@ -336,10 +388,29 @@ struct DebugView: View {
     }
 
     private func doSearchNext() {
-        guard let (bytes, sz) = makeSearchValue() else { searchInfo = "数值无效"; return }
+        var sz = 8
+        switch searchType {
+        case 0: sz = 1
+        case 1: sz = 2
+        case 2, 4: sz = 4
+        default: sz = 8
+        }
+        var bytes: [UInt8] = [UInt8](repeating: 0, count: sz)
+        if searchCmp < 8 {
+            guard let (b, s) = makeSearchValue() else { searchInfo = "数值无效"; return }
+            bytes = b; sz = s
+        }
+        var bytes2 = [UInt8](repeating: 0, count: sz)
+        if searchCmp == 6 || searchCmp == 7 {
+            guard let (b2, s2) = makeValue2(), s2 == sz else { searchInfo = "第二个值无效"; return }
+            bytes2 = b2
+        }
         DispatchQueue.global().async {
             let r = bytes.withUnsafeBytes { p in
-                dbg_search_next(Int32(searchType), p.baseAddress, Int32(sz))
+                bytes2.withUnsafeBytes { p2 in
+                    dbg_search_next_ex(Int32(searchType), Int32(searchCmp), p.baseAddress,
+                                       p2.baseAddress, Int32(sz), Int32(searchAlign))
+                }
             }
             let n = Int(max(r, 0))
             var out: [String] = []

@@ -66,6 +66,17 @@ int      dbg_search_count(void);
 int      dbg_search_get(int idx, uint64_t *addr);
 void     dbg_search_reset(void);
 
+/* 扩展搜索（全面）
+ * type : 0=i8 1=i16 2=i32 3=i64 4=f32 5=f64
+ * cmp  : 0== 1!= 2> 3< 4>= 5<= 6 BETWEEN(val..val2) 7 RANGE(val±val2)
+ *        8 CHANGED 9 INCREASED 10 DECREASED 11 UNCHANGED（仅再次筛选可用）
+ * align: 0/1=1, 2/4/8
+ */
+int      dbg_search_start_ex(uint64_t start, uint64_t end, int type, int cmp,
+                             const void *val, const void *val2, int vlen, int align);
+int      dbg_search_next_ex(int type, int cmp, const void *val, const void *val2,
+                            int vlen, int align);
+
 #ifdef __cplusplus
 }
 #endif
