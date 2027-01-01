@@ -302,6 +302,17 @@ static int gg_disasm(lua_State *L) {
     return 1;
 }
 
+static int gg_symbols(lua_State *L) {
+    uint64_t base = l_addr(L, 1);
+    const char *f = luaL_optstring(L, 2, "");
+    int lim = (int)luaL_optinteger(L, 3, 256);
+    NSDictionary *r = gg_call(@"symbols", @{@"base": l_hexstr(base),
+                                             @"filter": [NSString stringWithUTF8String:f],
+                                             @"limit": @(lim)});
+    lua_pushstring(L, r[@"text"] ? [r[@"text"] UTF8String] : "");
+    return 1;
+}
+
 static int gg_get_regions(lua_State *L) {
     NSDictionary *r = gg_call(@"regions", @{@"limit": @512});
     NSArray *list = r[@"list"];
@@ -358,7 +369,13 @@ static void l_reg_fn(lua_State *L, const char *name, lua_CFunction fn) {
     lua_setfield(L, -2, name);
 }
 
+static void l_hook(lua_State *L, lua_Debug *ar) {
+    (void)ar;
+    luaL_error(L, "script timeout (instruction limit)");
+}
+
 static void lua_setup(lua_State *L) {
+    lua_sethook(L, l_hook, LUA_MASKCOUNT, 50000000);   /* 防死循环：5000 万条指令强制中断 */
     lua_pushcfunction(L, l_print);
     lua_setglobal(L, "print");
     lua_pushcfunction(L, l_print);
@@ -378,6 +395,7 @@ static void lua_setup(lua_State *L) {
     l_reg_fn(L, "freezeTick", gg_freeze_tick);
     l_reg_fn(L, "freezeClear", gg_freeze_clear);
     l_reg_fn(L, "disasm", gg_disasm);
+    l_reg_fn(L, "symbols", gg_symbols);
     l_reg_fn(L, "getRegions", gg_get_regions);
     l_reg_fn(L, "getModules", gg_get_modules);
     l_reg_fn(L, "attach", gg_attach);
