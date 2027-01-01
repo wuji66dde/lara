@@ -44,8 +44,9 @@ static int rdstr(dbg_rd_fn rd, void *ctx, uint64_t a, char *buf, int n) {
         int c = n - 1 - got; if (c > (int)sizeof(tmp)) c = (int)sizeof(tmp);
         if (rd(ctx, a + (uint64_t)got, tmp, (uint32_t)c) != 0) break;
         for (int i = 0; i < c; i++) {
-            buf[got + i] = tmp[i];
-            if (tmp[i] == 0) return got + i;
+            unsigned char ch = (unsigned char)tmp[i];
+            if (ch == 0) { buf[got + i] = 0; return got + i; }
+            buf[got + i] = (ch < 0x20 || ch >= 0x7f) ? '?' : (char)ch;   /* 保证输出是合法 UTF-8 可解码 ASCII */
         }
         got += c;
     }
@@ -66,7 +67,8 @@ static int app(W *w, const char *fmt, ...) {
 
 typedef struct { uint64_t addr; uint64_t size; } sect_t;
 
-/* 找 Mach-O 64 中指定节（按节名，任意 segment） */
+/* 找 Mach-O 64 中指定节（按节名，任意 segment）；按 __TEXT.vmaddr 计算 slide 修正节地址
+ * （dyld shared cache 镜像的 vmaddr 不是运行时地址，必须加 slide） */
 static int find_sect(dbg_rd_fn rd, void *ctx, uint64_t base, const char *want, sect_t *out) {
     uint32_t h[8];
     if (rd(ctx, base, h, 32) != 0) return -1;
@@ -77,16 +79,19 @@ static int find_sect(dbg_rd_fn rd, void *ctx, uint64_t base, const char *want, s
     if (!buf) return -9;
     if (rd(ctx, base + 32, buf, sz) != 0) { free(buf); return -1; }
     int found = 0;
+    uint64_t text_vm = 0;
     uint32_t off = 0;
     for (uint32_t i = 0; i < ncmds && off + 8 <= sz && !found; i++) {
         uint32_t cmd = ld32(buf + off), csz = ld32(buf + off + 4);
         if (csz < 8 || off + csz > sz) break;
         if (cmd == LC_SEGMENT_64 && csz >= 72) {
+            if (strncmp((const char *)(buf + off + 8), "__TEXT", 16) == 0) text_vm = ld64(buf + off + 24);
             uint32_t nsects = ld32(buf + off + 64);
             uint32_t so = off + 72;
             for (uint32_t s = 0; s < nsects && so + 80 <= off + csz; s++, so += 80) {
                 if (strncmp((const char *)(buf + so), want, 16) == 0) {
-                    out->addr = ld64(buf + so + 32);
+                    int64_t slide = text_vm ? (int64_t)(base - text_vm) : 0;
+                    out->addr = ld64(buf + so + 32) + (uint64_t)slide;
                     out->size = ld64(buf + so + 40);
                     found = 1;
                     break;

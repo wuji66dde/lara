@@ -84,6 +84,8 @@ int dbg_macho_symbols(uint64_t base, const char *filter, int limit, char *out, s
             if (dbg_mem_read(base + stroff + s->n_strx, name, sizeof(name) - 1) != 0) continue;
             name[sizeof(name) - 1] = 0;
             name[strnlen(name, sizeof(name) - 1)] = 0;
+            for (char *p = name; *p; p++)
+                if ((unsigned char)*p < 0x20 || (unsigned char)*p >= 0x7f) *p = '?';
             if (!name[0]) continue;
             if (filter && filter[0] && !strstr(name, filter)) continue;
             int len = snprintf(out + used, outsz - used, "0x%llx %s\n", (unsigned long long)(base + s->n_value), name);
