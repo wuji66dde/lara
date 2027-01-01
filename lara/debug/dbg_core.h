@@ -11,7 +11,7 @@
 #ifndef dbg_core_h
 #define dbg_core_h
 
-#define DBG_VERSION "v28"
+#define DBG_VERSION "v33"
 
 #include <stdint.h>
 #include <stddef.h>
