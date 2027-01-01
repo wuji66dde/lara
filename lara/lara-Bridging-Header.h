@@ -24,6 +24,9 @@
 #import "D0Test.h"
 #import "dbg_core.h"
 #import "dbg_rpc.h"
+#import "dbg_api.h"
+#import "dbg_disasm.h"
+#import "dbg_lua.h"
 
 #import <zlib.h>
 

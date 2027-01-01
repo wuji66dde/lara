@@ -7,6 +7,19 @@ mkdir -p build
 echo "Build Started!"
 echo
 
+CFLAGS_EXTRA=""
+LDFLAGS_EXTRA=""
+if [ -f "$PWD/third_party/lua/lib/liblua.a" ] && [ -f "$PWD/third_party/lua/src/lua.h" ]; then
+  CFLAGS_EXTRA="$CFLAGS_EXTRA -I$PWD/third_party/lua/src -DHAS_LUA=1"
+  LDFLAGS_EXTRA="$LDFLAGS_EXTRA -L$PWD/third_party/lua/lib -llua"
+  echo "deps: lua enabled"
+fi
+if [ -f "$PWD/third_party/capstone/lib/libcapstone.a" ] && [ -f "$PWD/third_party/capstone/include/capstone/capstone.h" ]; then
+  CFLAGS_EXTRA="$CFLAGS_EXTRA -I$PWD/third_party/capstone/include -DHAS_CAPSTONE=1"
+  LDFLAGS_EXTRA="$LDFLAGS_EXTRA -L$PWD/third_party/capstone/lib -lcapstone"
+  echo "deps: capstone enabled"
+fi
+
 xcodebuild \
   -project lara.xcodeproj \
   -scheme lara \
@@ -17,6 +30,8 @@ xcodebuild \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \
   CODE_SIGN_ENTITLEMENTS="Config/lara.entitlements" \
+  OTHER_CFLAGS="$CFLAGS_EXTRA" \
+  OTHER_LDFLAGS="$LDFLAGS_EXTRA" \
   archive \
   -archivePath "$PWD/build/lara.xcarchive" 2>&1 | tee build/xcodebuild.log | xcpretty || { echo "=== build errors ==="; grep -n -E "error:" build/xcodebuild.log | head -60; exit 65; }
 

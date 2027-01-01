@@ -27,9 +27,14 @@ jobs:
       - name: show xcode version
         run: xcodebuild -version
 
+      - name: build deps (lua + capstone)
+        timeout-minutes: 25
+        run: |
+          chmod +x scripts/build_deps.sh scripts/build_ipa.sh
+          ./scripts/build_deps.sh lua capstone || true
+
       - name: build
         run: |
-          chmod +x scripts/build_ipa.sh
           ./scripts/build_ipa.sh
 
       - name: show build errors
