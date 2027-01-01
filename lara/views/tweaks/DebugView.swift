@@ -280,30 +280,29 @@ struct DebugView: View {
             return
         }
         let cap = Int(min(len, 65536))
-        var buf = [UInt8](repeating: 0, count: cap)
-        let r: Int32 = buf.withUnsafeMutableBufferPointer { p in
-            dbg_mem_read(addr, p.baseAddress, UInt32(cap))
-        }
-        if r != 0 {
-            memDump = "读取失败 错误码 \(r)"
-            return
-        }
-        var s = ""
-        var i = 0
-        while i < cap {
-            let lineEnd = min(i + 16, cap)
-            var hex = ""
-            var asc = ""
-            for j in i..<lineEnd {
-                hex += String(format: "%02x ", buf[j])
-                let c = buf[j]
-                asc += (c >= 32 && c < 127) ? String(UnicodeScalar(c)) : "."
+        memDump = "读取中…"
+        DispatchQueue.global().async {
+            var buf = [UInt8](repeating: 0, count: cap)
+            let r: Int32 = buf.withUnsafeMutableBufferPointer { p in
+                dbg_mem_read(addr, p.baseAddress, UInt32(cap))
             }
-            let pad = hex.padding(toLength: 48, withPad: " ", startingAt: 0)
-            s += String(format: "%08llx  ", addr + UInt64(i)) + pad + "  " + asc + "\n"
-            i += 16
+            var s = (r != 0) ? "读取部分失败（不可映射页补 0） 错误码 \(r)\n" : ""
+            var i = 0
+            while i < cap {
+                let lineEnd = min(i + 16, cap)
+                var hex = ""
+                var asc = ""
+                for j in i..<lineEnd {
+                    hex += String(format: "%02x ", buf[j])
+                    let c = buf[j]
+                    asc += (c >= 32 && c < 127) ? String(UnicodeScalar(c)) : "."
+                }
+                let pad = hex.padding(toLength: 48, withPad: " ", startingAt: 0)
+                s += String(format: "%08llx  ", addr + UInt64(i)) + pad + "  " + asc + "\n"
+                i += 16
+            }
+            DispatchQueue.main.async { self.memDump = s }
         }
-        memDump = s
     }
 
     private func doWrite() {
