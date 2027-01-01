@@ -79,6 +79,16 @@ int      dbg_search_next_ex(int type, int cmp, const void *val, const void *val2
 int      dbg_search_busy(void);
 int      dbg_search_progress(void);
 void     dbg_search_cancel(void);
+/* 软件观察点（轮询监视；非硬件 debug 寄存器）：值变化即记 hit */
+int      dbg_watch_add(uint64_t addr, int len);        /* 0..31 索引；<0 错误 */
+int      dbg_watch_del(int idx);
+int      dbg_watch_count(void);
+int      dbg_watch_get(int idx, uint64_t *addr, int *len, int *hits, uint8_t *oldv, uint8_t *newv);
+int      dbg_watch_poll(void);                          /* 轮询一次，返回变化项数 */
+int      dbg_watch_start(int interval_ms);              /* 启动后台轮询线程 */
+void     dbg_watch_stop(void);
+int      dbg_watch_running(void);
+
 int      dbg_map_skipped(void);
 int      dbg_kobj_reads(void);   /* vme_kernel_object 直读成功次数（只读） */
 void     dbg_skip_stats(int *submap, int *kobj, int *shared, int *other);

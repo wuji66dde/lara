@@ -324,6 +324,20 @@ static int gg_objc(lua_State *L) {
     return 1;
 }
 
+static int gg_watch_add(lua_State *L) {
+    uint64_t a = l_addr(L, 1);
+    int ln = (int)luaL_optinteger(L, 2, 4);
+    NSDictionary *r = gg_call(@"watch_add", @{@"addr": l_hexstr(a), @"len": @(ln)});
+    lua_pushinteger(L, r[@"idx"] ? [r[@"idx"] integerValue] : -1);
+    return 1;
+}
+
+static int gg_watch_poll(lua_State *L) {
+    NSDictionary *r = gg_call(@"watch_poll", nil);
+    lua_pushinteger(L, [r[@"changed"] integerValue]);
+    return 1;
+}
+
 static int gg_get_regions(lua_State *L) {
     NSDictionary *r = gg_call(@"regions", @{@"limit": @512});
     NSArray *list = r[@"list"];
@@ -408,6 +422,8 @@ static void lua_setup(lua_State *L) {
     l_reg_fn(L, "disasm", gg_disasm);
     l_reg_fn(L, "symbols", gg_symbols);
     l_reg_fn(L, "objc", gg_objc);
+    l_reg_fn(L, "watchAdd", gg_watch_add);
+    l_reg_fn(L, "watchPoll", gg_watch_poll);
     l_reg_fn(L, "getRegions", gg_get_regions);
     l_reg_fn(L, "getModules", gg_get_modules);
     l_reg_fn(L, "attach", gg_attach);

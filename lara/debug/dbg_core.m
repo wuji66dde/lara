@@ -64,6 +64,7 @@ static dbg_bp_t g_bps[DBG_MAX_BP];
 static void dbg_bp_clear_locked(void);
 static void dbg_scan_modules_locked(void);
 static void dbg_expand_submaps(void);
+static void dbg_watch_reset(void);
 
 static uint64_t g_sres[DBG_SEARCH_MAX];
 static int      g_sres_count = 0;
@@ -331,6 +332,7 @@ int dbg_attach_pid(pid_t pid) {
 void dbg_detach(void) {
     dbg_global_lock();
     dbg_bp_clear_locked();     /* 先把断点还原（持锁内联版，避免重入锁死） */
+    dbg_watch_reset();
     memset(&g_ctx, 0, sizeof(g_ctx));
     g_thread_count = 0;
     g_rcount = 0;
@@ -1043,3 +1045,104 @@ int dbg_write_many(const uint64_t *addrs, const void *data, int size, int count)
     }
     return ok;
 }
+/* ---------- 软件观察点（轮询监视，非硬件 debug 寄存器） ---------- */
+#define DBG_MAX_WATCH 32
+typedef struct { int used; uint64_t addr; int len; uint8_t val[8]; uint8_t oldv[8]; int hits; } dbg_watch_t;
+static dbg_watch_t g_watch[DBG_MAX_WATCH];
+static _Atomic int g_watch_run = 0;
+static _Atomic int g_watch_interval = 200;
+static pthread_t g_watch_thr;
+static int g_watch_thr_started = 0;
+
+static void *dbg_watch_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        if (atomic_load(&g_watch_run) && g_ctx.valid) dbg_watch_poll();
+        int ms = atomic_load(&g_watch_interval);
+        if (ms < 50) ms = 50;
+        usleep((useconds_t)ms * 1000);
+    }
+    return NULL;
+}
+
+static void dbg_watch_reset(void) {
+    memset(g_watch, 0, sizeof(g_watch));
+    atomic_store(&g_watch_run, 0);
+}
+
+int dbg_watch_add(uint64_t addr, int len) {
+    if (len <= 0 || len > 8) return -2;
+    dbg_global_lock();
+    if (!g_ctx.valid) { dbg_global_unlock(); return -1; }
+    int idx = -1;
+    for (int i = 0; i < DBG_MAX_WATCH; i++) if (!g_watch[i].used) { idx = i; break; }
+    if (idx < 0) { dbg_global_unlock(); return -3; }
+    uint8_t v[8] = {0};
+    if (dbg_mem_read_locked(addr, v, (uint32_t)len) != 0) { dbg_global_unlock(); return -4; }
+    memset(&g_watch[idx], 0, sizeof(g_watch[idx]));
+    g_watch[idx].used = 1; g_watch[idx].addr = addr; g_watch[idx].len = len;
+    memcpy(g_watch[idx].val, v, (size_t)len);
+    memcpy(g_watch[idx].oldv, v, (size_t)len);
+    dbg_global_unlock();
+    return idx;
+}
+
+int dbg_watch_del(int idx) {
+    if (idx < 0 || idx >= DBG_MAX_WATCH) return -1;
+    dbg_global_lock();
+    if (!g_watch[idx].used) { dbg_global_unlock(); return -2; }
+    memset(&g_watch[idx], 0, sizeof(g_watch[idx]));
+    dbg_global_unlock();
+    return 0;
+}
+
+int dbg_watch_count(void) {
+    int n = 0;
+    for (int i = 0; i < DBG_MAX_WATCH; i++) if (g_watch[i].used) n++;
+    return n;
+}
+
+int dbg_watch_get(int idx, uint64_t *addr, int *len, int *hits, uint8_t *oldv, uint8_t *newv) {
+    if (idx < 0 || idx >= DBG_MAX_WATCH || !g_watch[idx].used) return -1;
+    if (addr) *addr = g_watch[idx].addr;
+    if (len) *len = g_watch[idx].len;
+    if (hits) *hits = g_watch[idx].hits;
+    if (oldv) memcpy(oldv, g_watch[idx].oldv, (size_t)g_watch[idx].len);
+    if (newv) memcpy(newv, g_watch[idx].val, (size_t)g_watch[idx].len);
+    return 0;
+}
+
+int dbg_watch_poll(void) {
+    int changed = 0;
+    dbg_global_lock();
+    if (g_ctx.valid) {
+        for (int i = 0; i < DBG_MAX_WATCH; i++) {
+            if (!g_watch[i].used) continue;
+            uint8_t cur[8] = {0};
+            if (dbg_mem_read_locked(g_watch[i].addr, cur, (uint32_t)g_watch[i].len) != 0) continue;
+            if (memcmp(cur, g_watch[i].val, (size_t)g_watch[i].len) != 0) {
+                memcpy(g_watch[i].oldv, g_watch[i].val, (size_t)g_watch[i].len);
+                memcpy(g_watch[i].val, cur, (size_t)g_watch[i].len);
+                g_watch[i].hits++;
+                changed++;
+            }
+        }
+    }
+    dbg_global_unlock();
+    return changed;
+}
+
+int dbg_watch_start(int interval_ms) {
+    if (interval_ms < 50) interval_ms = 50;
+    if (interval_ms > 60000) interval_ms = 60000;
+    atomic_store(&g_watch_interval, interval_ms);
+    if (!g_watch_thr_started) {
+        if (pthread_create(&g_watch_thr, NULL, dbg_watch_thread, NULL) != 0) return -1;
+        pthread_detach(g_watch_thr);
+        g_watch_thr_started = 1;
+    }
+    atomic_store(&g_watch_run, 1);
+    return 0;
+}
+void dbg_watch_stop(void) { atomic_store(&g_watch_run, 0); }
+int dbg_watch_running(void) { return atomic_load(&g_watch_run); }

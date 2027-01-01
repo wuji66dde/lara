@@ -155,6 +155,30 @@ NSDictionary *dbg_api_handle(NSDictionary *req) {
                 res[@"text"] = [NSString stringWithUTF8String:txt] ?: @"";
                 free(txt);
             }
+        } else if ([cmd isEqualToString:@"watch_add"]) {
+            int ln = (int)numOf(a[@"len"]); if (ln <= 0) ln = 4; if (ln > 8) ln = 8;
+            int r = dbg_watch_add(numOf(a[@"addr"]), ln);
+            if (r >= 0) res[@"idx"] = @(r); else res[@"err"] = @(r);
+        } else if ([cmd isEqualToString:@"watch_del"]) {
+            res[@"err"] = @(dbg_watch_del((int)numOf(a[@"idx"])));
+        } else if ([cmd isEqualToString:@"watch_list"]) {
+            NSMutableArray *arr = [NSMutableArray array];
+            for (int i = 0; i < 32; i++) {
+                uint64_t ad = 0; int ln = 0, hits = 0; uint8_t o[8], n[8];
+                if (dbg_watch_get(i, &ad, &ln, &hits, o, n) == 0) {
+                    [arr addObject:@{@"idx": @(i), @"addr": [NSString stringWithFormat:@"%#llx", ad],
+                                     @"len": @(ln), @"hits": @(hits),
+                                     @"old": toHex(o, ln), @"new": toHex(n, ln)}];
+                }
+            }
+            res[@"count"] = @(arr.count); res[@"list"] = arr; res[@"running"] = @(dbg_watch_running());
+        } else if ([cmd isEqualToString:@"watch_poll"]) {
+            res[@"changed"] = @(dbg_watch_poll());
+        } else if ([cmd isEqualToString:@"watch_start"]) {
+            int ms = (int)numOf(a[@"ms"]); if (ms <= 0) ms = 200;
+            res[@"err"] = @(dbg_watch_start(ms));
+        } else if ([cmd isEqualToString:@"watch_stop"]) {
+            dbg_watch_stop(); res[@"ok"] = @1;
         } else if ([cmd isEqualToString:@"attach"]) {
             int r = dbg_attach_pid((pid_t)numOf(a[@"pid"]));
             res[@"attached"] = @(r == 0 ? 1 : 0);
