@@ -214,12 +214,12 @@ struct SettingsView: View {
                                 )
                             }
                         }
-                    if isIOS16() {
-                        Toggle("Keep SpringBoard RemoteCall alive in background", isOn: $keepSpringBoardRemoteCallAliveIOS16)
-                        Text("Warning: If Lara exits while RemoteCall is active, SpringBoard may respring.")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundColor(.red)
+                    Toggle("Keep SpringBoard RemoteCall alive in background", isOn: $keepSpringBoardRemoteCallAliveIOS16)
+                    Text("Warning: If Lara exits while RemoteCall is active, SpringBoard may respring.")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundColor(.red)
 
+                    if isIOS16() {
                         Button {
                             guard !stashingKRWNow else { return }
                             stashingKRWNow = true

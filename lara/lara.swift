@@ -123,6 +123,7 @@ struct lara: App {
             globallogger.stopcapture()
 
         case .active:
+            BgKeeper.shared.stop()
             globallogger.capture()
             iconthememgr.startPendingFixupIfPossible()
 
@@ -134,9 +135,11 @@ struct lara: App {
     private func handlebg() {
         guard mgr.rcready else { return }
         let keepSpringBoardRemoteCallAlive = UserDefaults.standard.bool(forKey: "keepSpringBoardRemoteCallAliveIOS16")
-        if isIOS16() && keepSpringBoardRemoteCallAlive {
+        if keepSpringBoardRemoteCallAlive {
+            BgKeeper.shared.start()
             return
         }
+        BgKeeper.shared.stop()
 
         var bgTask: UIBackgroundTaskIdentifier = .invalid
 
