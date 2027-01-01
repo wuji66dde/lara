@@ -63,6 +63,7 @@ static dbg_bp_t g_bps[DBG_MAX_BP];
 
 static void dbg_bp_clear_locked(void);
 static void dbg_scan_modules_locked(void);
+static void dbg_expand_submaps(void);
 
 static uint64_t g_sres[DBG_SEARCH_MAX];
 static int      g_sres_count = 0;
