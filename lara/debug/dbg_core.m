@@ -277,6 +277,7 @@ int dbg_attach_pid(pid_t pid) {
     int rc = 0;
     if (!ds_is_ready()) return -98;
     dbg_global_lock();
+    dbg_reset_skip_counters();
     memset(&g_ctx, 0, sizeof(g_ctx));
     g_thread_count = 0;
     g_rcount = 0;

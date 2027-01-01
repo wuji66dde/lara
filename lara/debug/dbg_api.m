@@ -102,6 +102,7 @@ NSDictionary *dbg_api_handle(NSDictionary *req) {
             res[@"skip_shared"] = @(sk_shared); res[@"skip_other"] = @(sk_other);
             res[@"kobj_reads"] = @(dbg_kobj_reads());
         } else if ([cmd isEqualToString:@"caps"]) {
+            res[@"version"] = @DBG_VERSION;
             res[@"lua"] = @(dbg_lua_ready());
             res[@"capstone"] = @(dbg_disasm_ready());
         } else if ([cmd isEqualToString:@"disasm"]) {
