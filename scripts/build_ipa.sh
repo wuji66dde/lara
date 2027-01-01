@@ -31,11 +31,7 @@ cp -R "$APP_PATH" "$PWD/build/Payload/"
 
 plutil -replace UIFileSharingEnabled -bool YES "$PWD/build/Payload/lara.app/Info.plist"
 
-if ! command -v ldid >/dev/null 2>&1; then
-  echo "ERROR: ldid not installed. Install with: brew install ldid" >&2
-  exit 1
-fi
-ldid -SConfig/lara.entitlements "$PWD/build/Payload/lara.app/lara"
+ param($m) $new 
 (cd "$PWD/build" && /usr/bin/zip -qry lara.ipa Payload)
 
 echo
