@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include <mach/mach.h>
 
 #include "darksword.h"
@@ -189,7 +190,10 @@ int dbg_attach_pid(pid_t pid) {
                 }
             }
         } @catch (NSException *e) {
-            fprintf(stderr, "[DBG] attach exception: %s\n", e.reason ? e.reason.UTF8String : "?");
+            NSString *msg = [NSString stringWithFormat:@"reason: %@\ncallStack:\n%@\n", e.reason, [[NSThread callStackSymbols] componentsJoinedByString:@"\n"]];
+            fprintf(stderr, "[DBG] attach exception: %s\n", msg.UTF8String);
+            mkdir("/var/mobile/Media/lara-dbg", 0777);
+            [msg writeToFile:@"/var/mobile/Media/lara-dbg/dbg_exc.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
             memset(&g_ctx, 0, sizeof(g_ctx));
             g_thread_count = 0; g_rcount = 0; g_mod_count = 0;
             rc = -99;
