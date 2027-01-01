@@ -32,8 +32,10 @@ struct DebugView: View {
     @State private var searchEnd: String = ""
     @State private var searchResults: [String] = []
     @State private var searchInfo: String = ""
+    @State private var searchShown: Int = 50
     @State private var modules: [String] = []
     @State private var mcpOn: Bool = false
+    @State private var writeInfo: String = ""
 
     var body: some View {
         Form {
@@ -85,6 +87,7 @@ struct DebugView: View {
                     .autocapitalization(.none)
                 Button("写入") { doWrite() }
                     .disabled(dbg_is_attached() == 0)
+                if !writeInfo.isEmpty { Text(writeInfo).font(.footnote) }
             }
 
             Section(header: Text("软断点（BRK #0）")) {
@@ -170,6 +173,10 @@ struct DebugView: View {
                 ForEach(searchResults, id: \.self) { line in
                     Text(line).font(.system(.footnote, design: .monospaced))
                 }
+                HStack {
+                    Button("显示更多 +50") { searchShown += 50; reloadSearch() }
+                    Button("刷新结果") { reloadSearch() }
+                }
             }
 
             Section(header: Text("模块（Mach-O） \(modules.count)")) {
@@ -192,6 +199,7 @@ struct DebugView: View {
             }
         }
         .navigationTitle("调试器 DBG")
+        .onAppear { mcpOn = dbg_rpc_running() != 0 }
     }
 
     // MARK: - Actions
@@ -308,7 +316,7 @@ struct DebugView: View {
         let r: Int32 = withUnsafeBytes(of: &le) { p in
             dbg_mem_write(addr, p.baseAddress, 4)
         }
-        wrData = (r == 0) ? String(format: "写入成功 -> %08x", v) : "写入失败 错误码 \(r)"
+        writeInfo = (r == 0) ? String(format: "写入成功 -> %08x", v) : "写入失败 错误码 \(r)"
     }
 
     private func addBp() {
@@ -393,18 +401,23 @@ struct DebugView: View {
                                         p.baseAddress, p2.baseAddress, Int32(sz), Int32(searchAlign))
                 }
             }
-            let n = Int(max(r, 0))
-            var out: [String] = []
-            for i in 0..<min(n, 50) {
-                var a: UInt64 = 0
-                _ = dbg_search_get(Int32(i), &a)
-                out.append(String(format: "%#llx", a))
-            }
             DispatchQueue.main.async {
-                self.searchResults = out
-                self.searchInfo = r < 0 ? "搜索失败 错误码 \(r)" : "结果 \(n) 条（最多显示 50）"
+                if r < 0 { self.searchInfo = "搜索失败 错误码 \(r)" }
+                else { self.searchShown = 50; self.reloadSearch() }
             }
         }
+    }
+
+    private func reloadSearch() {
+        let total = Int(dbg_search_count())
+        let n = min(total, searchShown)
+        var out: [String] = []
+        for i in 0..<n {
+            var a: UInt64 = 0
+            if dbg_search_get(Int32(i), &a) == 0 { out.append(String(format: "%#llx", a)) }
+        }
+        searchResults = out
+        searchInfo = "结果 \(total) 条（显示 \(n)）"
     }
 
     private func doSearchNext() {
@@ -432,16 +445,9 @@ struct DebugView: View {
                                        p2.baseAddress, Int32(sz), Int32(searchAlign))
                 }
             }
-            let n = Int(max(r, 0))
-            var out: [String] = []
-            for i in 0..<min(n, 50) {
-                var a: UInt64 = 0
-                _ = dbg_search_get(Int32(i), &a)
-                out.append(String(format: "%#llx", a))
-            }
             DispatchQueue.main.async {
-                self.searchResults = out
-                self.searchInfo = r < 0 ? "筛选失败 错误码 \(r)" : "结果 \(n) 条"
+                if r < 0 { self.searchInfo = "筛选失败 错误码 \(r)" }
+                else { self.searchShown = 50; self.reloadSearch() }
             }
         }
     }

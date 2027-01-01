@@ -76,6 +76,9 @@ int      dbg_search_start_ex(uint64_t start, uint64_t end, int type, int cmp,
                              const void *val, const void *val2, int vlen, int align);
 int      dbg_search_next_ex(int type, int cmp, const void *val, const void *val2,
                             int vlen, int align);
+int      dbg_search_busy(void);
+int      dbg_search_progress(void);
+void     dbg_search_cancel(void);
 
 #ifdef __cplusplus
 }

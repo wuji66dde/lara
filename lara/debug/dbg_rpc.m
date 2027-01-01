@@ -19,6 +19,12 @@ static int g_srv = -1;
 static volatile int g_run = 0;
 static int g_port = 0;
 static pthread_t g_thr;
+static char g_tok[64] = {0};
+
+void dbg_rpc_set_token(const char *t) {
+    if (t) { strncpy(g_tok, t, sizeof(g_tok) - 1); g_tok[sizeof(g_tok) - 1] = 0; }
+    else g_tok[0] = 0;
+}
 
 static int typeSize(int t) {
     switch (t) {
@@ -80,6 +86,13 @@ static NSDictionary *handleReq(NSDictionary *req) {
     NSDictionary *a = req[@"args"];
     if (![a isKindOfClass:[NSDictionary class]]) a = @{};
     NSMutableDictionary *res = [NSMutableDictionary dictionary];
+    if (g_tok[0]) {
+        NSString *tok = req[@"token"];
+        if (![tok isKindOfClass:[NSString class]] || strcmp(tok.UTF8String, g_tok) != 0) {
+            res[@"err"] = @(-401);
+            return res;
+        }
+    }
     @try {
         if ([cmd isEqualToString:@"ping"]) {
             res[@"pong"] = @1;
@@ -165,8 +178,8 @@ static NSDictionary *handleReq(NSDictionary *req) {
                 }
                 int r;
                 if ([cmd isEqualToString:@"search"]) {
-                    uint64_t st = numOf(a[@"start"]); uint64_t en = numOf(a[@"end"]);
-                    if (en == 0) en = UINT64_MAX;
+                    uint64_t st = numOf(a[@"start"]);
+                    uint64_t en = (a[@"end"] == nil) ? UINT64_MAX : numOf(a[@"end"]);
                     r = dbg_search_start_ex(st, en, type, cmp, v1, v2, sz, align);
                 } else {
                     r = dbg_search_next_ex(type, cmp, v1, v2, sz, align);
@@ -247,6 +260,12 @@ static void serveConn(int c) {
     close(c);
 }
 
+static void *connThread(void *arg) {
+    int c = (int)(intptr_t)arg;
+    serveConn(c);
+    return NULL;
+}
+
 static void *acceptLoop(void *arg) {
     (void)arg;
     while (g_run) {
@@ -254,7 +273,14 @@ static void *acceptLoop(void *arg) {
         socklen_t sl = sizeof(sa);
         int c = accept(g_srv, (struct sockaddr *)&sa, &sl);
         if (c < 0) break;
-        serveConn(c);
+        pthread_t th;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&th, &attr, connThread, (void *)(intptr_t)c) != 0) {
+            close(c);
+        }
+        pthread_attr_destroy(&attr);
     }
     return NULL;
 }
@@ -269,7 +295,7 @@ int dbg_rpc_start(int port) {
     struct sockaddr_in a;
     memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     a.sin_port = htons((uint16_t)port);
     if (bind(s, (struct sockaddr *)&a, sizeof(a)) != 0) { close(s); return -2; }
     if (listen(s, 4) != 0) { close(s); return -3; }
