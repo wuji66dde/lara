@@ -200,8 +200,6 @@ int dbg_attach_pid(pid_t pid) {
 }
 
 void dbg_detach(void) {
-
-void dbg_detach(void) {
     dbg_global_lock();
     dbg_bp_clear_locked();     /* 先把断点还原（持锁内联版，避免重入锁死） */
     memset(&g_ctx, 0, sizeof(g_ctx));
