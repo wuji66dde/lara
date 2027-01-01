@@ -281,6 +281,7 @@ int dbg_attach_pid(pid_t pid) {
     g_thread_count = 0;
     g_rcount = 0;
     if (pid <= 0) rc = -10;
+    else if (pid == getpid()) rc = -7;   /* 拒绝附加 LARA 自身：调试自身页表/写自身 __TEXT 会黑屏闪退 */
     else {
         @try {
             g_attach_stage = 2; uint64_t proc = procbypid(pid);
