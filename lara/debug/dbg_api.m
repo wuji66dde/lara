@@ -14,6 +14,7 @@
 #include "dbg_api.h"
 #include "dbg_disasm.h"
 #include "dbg_lua.h"
+#include "dbg_macho.h"
 static int typeSize(int t) {
     switch (t) {
         case 0: return 1; case 1: return 2; case 2: return 4;
@@ -126,6 +127,19 @@ NSDictionary *dbg_api_handle(NSDictionary *req) {
                     res[@"output"] = [NSString stringWithUTF8String:out] ?: @"";
                     free(out);
                 }
+            }
+        } else if ([cmd isEqualToString:@"symbols"]) {
+            uint64_t base = numOf(a[@"base"]);
+            NSString *flt = [a[@"filter"] isKindOfClass:[NSString class]] ? a[@"filter"] : @"";
+            int lim = (int)numOf(a[@"limit"]); if (lim <= 0) lim = 256; if (lim > 4096) lim = 4096;
+            char *txt = (char *)malloc(262144);
+            if (!txt) { res[@"err"] = @(-9); }
+            else {
+                int r = dbg_macho_symbols(base, flt.UTF8String, lim, txt, 262144);
+                res[@"err"] = @(r < 0 ? r : 0);
+                res[@"count"] = @(r < 0 ? 0 : r);
+                res[@"text"] = [NSString stringWithUTF8String:txt] ?: @"";
+                free(txt);
             }
         } else if ([cmd isEqualToString:@"attach"]) {
             int r = dbg_attach_pid((pid_t)numOf(a[@"pid"]));
