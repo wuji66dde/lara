@@ -118,6 +118,7 @@ static void dbg_init_watchdog(void) {
 /* ---------- 页映射工具（调用者须持锁） ---------- */
 
 static _Atomic int g_map_skip = 0;
+static _Atomic int g_skip_submap = 0, g_skip_kobj = 0, g_skip_shared = 0, g_skip_other = 0;
 
 static struct vmshmem dbg_map_page_safe(uint64_t vmMap, uint64_t addr) {
     struct vmshmem s;
@@ -129,7 +130,7 @@ static struct vmshmem dbg_map_page_safe(uint64_t vmMap, uint64_t addr) {
 int dbg_map_skipped(void) { return g_map_skip; }
 static void dbg_write_skip_log(void) {
     mkdir("/var/mobile/Media/lara-dbg", 0777);
-    NSString *s = [NSString stringWithFormat:@"skipped=%d\n", g_map_skip];
+    NSString *s = [NSString stringWithFormat:@"skipped=%d submap=%d kernel_object=%d shared=%d other=%d\n", (int)g_map_skip, (int)g_skip_submap, (int)g_skip_kobj, (int)g_skip_shared, (int)g_skip_other];
     [s writeToFile:@"/var/mobile/Media/lara-dbg/dbg-skipped.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
@@ -449,7 +450,20 @@ static void dbg_scan_modules_locked(void) {
                 dbg_page_unmap(&s);
             } else {
                 struct vmshmem s2 = dbg_map_page_safe(g_ctx.vmMap, page);
-                if (!s2.used) continue;
+                if (!s2.used) {
+                    @try {
+                        uint64_t ent = vmmapfindentry(g_ctx.vmMap, rs);
+                        if (ent) {
+                            struct vmmapentry e; memset(&e, 0, sizeof(e));
+                            ds_kreadbuf(ent, &e, sizeof(e));
+                            if (e.is_sub_map) g_skip_submap++;
+                            else if (e.vme_kernel_object) g_skip_kobj++;
+                            else if (e.is_shared) g_skip_shared++;
+                            else g_skip_other++;
+                        } else g_skip_other++;
+                    } @catch (NSException *e2) { g_skip_other++; }
+                    continue;
+                }
                 magic = *(volatile uint32_t *)(uintptr_t)(s2.localAddress + (rs - page));
                 dbg_page_unmap(&s2);
             }
