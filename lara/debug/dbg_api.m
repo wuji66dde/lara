@@ -15,6 +15,7 @@
 #include "dbg_disasm.h"
 #include "dbg_lua.h"
 #include "dbg_macho.h"
+#include "dbg_objc.h"
 static int typeSize(int t) {
     switch (t) {
         case 0: return 1; case 1: return 2; case 2: return 4;
@@ -136,6 +137,19 @@ NSDictionary *dbg_api_handle(NSDictionary *req) {
             if (!txt) { res[@"err"] = @(-9); }
             else {
                 int r = dbg_macho_symbols(base, flt.UTF8String, lim, txt, 262144);
+                res[@"err"] = @(r < 0 ? r : 0);
+                res[@"count"] = @(r < 0 ? 0 : r);
+                res[@"text"] = [NSString stringWithUTF8String:txt] ?: @"";
+                free(txt);
+            }
+        } else if ([cmd isEqualToString:@"objc"]) {
+            uint64_t base = numOf(a[@"base"]);
+            NSString *flt = [a[@"filter"] isKindOfClass:[NSString class]] ? a[@"filter"] : @"";
+            int lim = (int)numOf(a[@"limit"]); if (lim <= 0) lim = 64; if (lim > 1024) lim = 1024;
+            char *txt = (char *)malloc(262144);
+            if (!txt) { res[@"err"] = @(-9); }
+            else {
+                int r = dbg_objc_classes(base, flt.UTF8String, lim, txt, 262144);
                 res[@"err"] = @(r < 0 ? r : 0);
                 res[@"count"] = @(r < 0 ? 0 : r);
                 res[@"text"] = [NSString stringWithUTF8String:txt] ?: @"";

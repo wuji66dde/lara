@@ -1,0 +1,239 @@
+//
+//  dbg_objc.c — 远端 ObjC 元数据解析（纯 C，可宿主模拟测试）
+//
+
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include <stdlib.h>
+#include "dbg_objc.h"
+
+#define MH_MAGIC_64   0xfeedfacfu
+#define LC_SEGMENT_64 0x19u
+#define FAST_DATA_MASK 0x00007ffffffffff8ULL
+
+typedef struct {
+    dbg_rd_fn rd;
+    void *ctx;
+    char *out;
+    size_t outsz;
+    size_t used;
+} W;
+
+static uint32_t ld32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static uint64_t ld64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+
+static uint32_t r32(dbg_rd_fn rd, void *ctx, uint64_t a) {
+    uint32_t v = 0; rd(ctx, a, &v, 4); return v;
+}
+static int32_t r32s(dbg_rd_fn rd, void *ctx, uint64_t a) {
+    int32_t v = 0; rd(ctx, a, &v, 4); return v;
+}
+static uint64_t r64(dbg_rd_fn rd, void *ctx, uint64_t a) {
+    uint64_t v = 0; rd(ctx, a, &v, 8); return v;
+}
+
+/* 读 C 字符串到 buf（最多 n-1 字节），超长截断；返回长度 */
+static int rdstr(dbg_rd_fn rd, void *ctx, uint64_t a, char *buf, int n) {
+    if (n <= 0) return 0;
+    buf[0] = 0;
+    if (!a) return 0;
+    int got = 0;
+    while (got < n - 1) {
+        char tmp[32];
+        int c = n - 1 - got; if (c > (int)sizeof(tmp)) c = (int)sizeof(tmp);
+        if (rd(ctx, a + (uint64_t)got, tmp, (uint32_t)c) != 0) break;
+        for (int i = 0; i < c; i++) {
+            buf[got + i] = tmp[i];
+            if (tmp[i] == 0) return got + i;
+        }
+        got += c;
+    }
+    buf[got] = 0;
+    return got;
+}
+
+static int app(W *w, const char *fmt, ...) {
+    if (w->used + 1 >= w->outsz) return 0;
+    va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(w->out + w->used, w->outsz - w->used, fmt, ap);
+    va_end(ap);
+    if (n < 0) return 0;
+    if (w->used + (size_t)n >= w->outsz) { w->out[w->used] = 0; return 0; }
+    w->used += (size_t)n;
+    return 1;
+}
+
+typedef struct { uint64_t addr; uint64_t size; } sect_t;
+
+/* 找 Mach-O 64 中指定节（按节名，任意 segment） */
+static int find_sect(dbg_rd_fn rd, void *ctx, uint64_t base, const char *want, sect_t *out) {
+    uint32_t h[8];
+    if (rd(ctx, base, h, 32) != 0) return -1;
+    if (h[0] != MH_MAGIC_64) return -2;
+    uint32_t ncmds = h[4], sz = h[5];
+    if (sz == 0 || sz > (1u << 20)) return -2;
+    uint8_t *buf = (uint8_t *)malloc(sz);
+    if (!buf) return -9;
+    if (rd(ctx, base + 32, buf, sz) != 0) { free(buf); return -1; }
+    int found = 0;
+    uint32_t off = 0;
+    for (uint32_t i = 0; i < ncmds && off + 8 <= sz && !found; i++) {
+        uint32_t cmd = ld32(buf + off), csz = ld32(buf + off + 4);
+        if (csz < 8 || off + csz > sz) break;
+        if (cmd == LC_SEGMENT_64 && csz >= 72) {
+            uint32_t nsects = ld32(buf + off + 64);
+            uint32_t so = off + 72;
+            for (uint32_t s = 0; s < nsects && so + 80 <= off + csz; s++, so += 80) {
+                if (strncmp((const char *)(buf + so), want, 16) == 0) {
+                    out->addr = ld64(buf + so + 32);
+                    out->size = ld64(buf + so + 40);
+                    found = 1;
+                    break;
+                }
+            }
+        }
+        off += csz;
+    }
+    free(buf);
+    return found ? 0 : -3;
+}
+
+static void dump_props(W *w, uint64_t pl);
+static void dump_ivars(W *w, uint64_t ivl);
+static void dump_methods(W *w, uint64_t ml, char sign);
+
+static int dump_class(W *w, uint64_t cls, const char *filter) {
+    dbg_rd_fn rd = w->rd; void *ctx = w->ctx;
+    uint64_t data = r64(rd, ctx, cls + 0x20);
+    uint64_t ro = data & FAST_DATA_MASK;
+    if (!ro) return 0;
+    char name[200];
+    rdstr(rd, ctx, r64(rd, ctx, ro + 24), name, (int)sizeof(name));
+    if (!name[0]) return 0;
+    if (filter && filter[0] && !strstr(name, filter)) return 0;
+    if (!app(w, "C 0x%llx %s\n", (unsigned long long)cls, name)) return 0;
+
+    /* 类方法在元类（isa）的 ro->baseMethods */
+    uint64_t meta = r64(rd, ctx, cls);
+    if (meta && meta != cls) {
+        uint64_t mro = r64(rd, ctx, meta + 0x20) & FAST_DATA_MASK;
+        if (mro) dump_methods(w, r64(rd, ctx, mro + 0x20), '+');
+    }
+    dump_methods(w, r64(rd, ctx, ro + 0x20), '-');
+    dump_props(w, r64(rd, ctx, ro + 0x40));
+    dump_ivars(w, r64(rd, ctx, ro + 0x30));
+    return 1;
+}
+
+static void dump_methods(W *w, uint64_t ml, char sign) {
+    if (!ml) return;
+    dbg_rd_fn rd = w->rd; void *ctx = w->ctx;
+    uint32_t ef = r32(rd, ctx, ml), cnt = r32(rd, ctx, ml + 4);
+    if (!cnt || cnt > 20000) return;
+    int rel = (ef & 0x80000000u) != 0;
+    uint32_t esz = ef & 0x0000fffcu;
+    if (!esz) esz = rel ? 12u : 24u;
+    if (esz < (rel ? 12u : 24u)) return;
+    for (uint32_t i = 0; i < cnt && w->used + 96 < w->outsz; i++) {
+        uint64_t e = ml + 8 + (uint64_t)i * esz;
+        uint64_t namep = 0, imp = 0;
+        char types[120]; types[0] = 0;
+        char sel[200]; sel[0] = 0;
+        if (rel) {
+            int32_t no = r32s(rd, ctx, e);
+            int32_t to = r32s(rd, ctx, e + 4);
+            int32_t io = r32s(rd, ctx, e + 8);
+            namep = (uint64_t)((int64_t)e + no);
+            rdstr(rd, ctx, (uint64_t)((int64_t)(e + 4) + to), types, (int)sizeof(types));
+            imp = (uint64_t)((int64_t)(e + 8) + io);
+        } else {
+            namep = r64(rd, ctx, e);
+            uint64_t tp = r64(rd, ctx, e + 8);
+            imp = r64(rd, ctx, e + 16);
+            rdstr(rd, ctx, tp, types, (int)sizeof(types));
+        }
+        rdstr(rd, ctx, namep, sel, (int)sizeof(sel));
+        if (!sel[0]) continue;
+        if (!app(w, "M %c 0x%llx %s %s\n", sign, (unsigned long long)imp, sel, types)) break;
+    }
+}
+
+static void dump_props(W *w, uint64_t pl) {
+    if (!pl) return;
+    dbg_rd_fn rd = w->rd; void *ctx = w->ctx;
+    uint32_t ef = r32(rd, ctx, pl), cnt = r32(rd, ctx, pl + 4);
+    if (!cnt || cnt > 5000) return;
+    int rel = (ef & 0x80000000u) != 0;
+    uint32_t esz = ef & 0x0000fffcu;
+    if (!esz) esz = rel ? 8u : 16u;
+    if (esz < (rel ? 8u : 16u)) return;
+    for (uint32_t i = 0; i < cnt && w->used + 128 < w->outsz; i++) {
+        uint64_t e = pl + 8 + (uint64_t)i * esz;
+        char nm[160], at[200];
+        nm[0] = 0; at[0] = 0;
+        if (rel) {
+            int32_t no = r32s(rd, ctx, e);
+            int32_t ao = r32s(rd, ctx, e + 4);
+            rdstr(rd, ctx, (uint64_t)((int64_t)e + no), nm, (int)sizeof(nm));
+            rdstr(rd, ctx, (uint64_t)((int64_t)(e + 4) + ao), at, (int)sizeof(at));
+        } else {
+            rdstr(rd, ctx, r64(rd, ctx, e), nm, (int)sizeof(nm));
+            rdstr(rd, ctx, r64(rd, ctx, e + 8), at, (int)sizeof(at));
+        }
+        if (!nm[0]) continue;
+        if (!app(w, "P %s %s\n", nm, at)) break;
+    }
+}
+
+static void dump_ivars(W *w, uint64_t ivl) {
+    if (!ivl) return;
+    dbg_rd_fn rd = w->rd; void *ctx = w->ctx;
+    uint32_t ef = r32(rd, ctx, ivl), cnt = r32(rd, ctx, ivl + 4);
+    if (!cnt || cnt > 5000) return;
+    int rel = (ef & 0x80000000u) != 0;
+    uint32_t esz = ef & 0x0000fffcu;
+    if (!esz) esz = rel ? 20u : 32u;
+    if (esz < (rel ? 20u : 32u)) return;
+    for (uint32_t i = 0; i < cnt && w->used + 128 < w->outsz; i++) {
+        uint64_t e = ivl + 8 + (uint64_t)i * esz;
+        char nm[160], ty[200];
+        nm[0] = 0; ty[0] = 0;
+        if (rel) {
+            int32_t no = r32s(rd, ctx, e + 4);
+            int32_t to = r32s(rd, ctx, e + 8);
+            rdstr(rd, ctx, (uint64_t)((int64_t)(e + 4) + no), nm, (int)sizeof(nm));
+            rdstr(rd, ctx, (uint64_t)((int64_t)(e + 8) + to), ty, (int)sizeof(ty));
+            if (!nm[0]) continue;
+            if (!app(w, "V - %s %s\n", nm, ty)) break;
+        } else {
+            uint64_t offp = r64(rd, ctx, e);
+            uint32_t off = offp ? r32(rd, ctx, offp) : 0;
+            rdstr(rd, ctx, r64(rd, ctx, e + 8), nm, (int)sizeof(nm));
+            rdstr(rd, ctx, r64(rd, ctx, e + 16), ty, (int)sizeof(ty));
+            if (!nm[0]) continue;
+            if (!app(w, "V 0x%x %s %s\n", off, nm, ty)) break;
+        }
+    }
+}
+
+int dbg_objc_dump(dbg_rd_fn rd, void *ctx, uint64_t mod_base,
+                  const char *filter, int max_classes, char *out, size_t outsz) {
+    if (!rd || !out || outsz == 0) return -2;
+    out[0] = 0;
+    if (max_classes <= 0 || max_classes > 1024) max_classes = 1024;
+    sect_t sec;
+    int r = find_sect(rd, ctx, mod_base, "__objc_classlist", &sec);
+    if (r != 0) return r;
+    if (sec.size == 0 || sec.size > (16u << 20)) return -3;
+    int n = (int)(sec.size / 8);
+    if (n > 20000) n = 20000;
+    W w = { rd, ctx, out, outsz, 0 };
+    int classes = 0;
+    for (int i = 0; i < n && classes < max_classes && w.used + 256 < outsz; i++) {
+        uint64_t cls = r64(rd, ctx, sec.addr + (uint64_t)i * 8);
+        if (cls < 0x10000) continue;
+        classes += dump_class(&w, cls, filter);
+    }
+    return classes;
+}

@@ -313,6 +313,17 @@ static int gg_symbols(lua_State *L) {
     return 1;
 }
 
+static int gg_objc(lua_State *L) {
+    uint64_t base = l_addr(L, 1);
+    const char *f = luaL_optstring(L, 2, "");
+    int lim = (int)luaL_optinteger(L, 3, 64);
+    NSDictionary *r = gg_call(@"objc", @{@"base": l_hexstr(base),
+                                          @"filter": [NSString stringWithUTF8String:f],
+                                          @"limit": @(lim)});
+    lua_pushstring(L, r[@"text"] ? [r[@"text"] UTF8String] : "");
+    return 1;
+}
+
 static int gg_get_regions(lua_State *L) {
     NSDictionary *r = gg_call(@"regions", @{@"limit": @512});
     NSArray *list = r[@"list"];
@@ -396,6 +407,7 @@ static void lua_setup(lua_State *L) {
     l_reg_fn(L, "freezeClear", gg_freeze_clear);
     l_reg_fn(L, "disasm", gg_disasm);
     l_reg_fn(L, "symbols", gg_symbols);
+    l_reg_fn(L, "objc", gg_objc);
     l_reg_fn(L, "getRegions", gg_get_regions);
     l_reg_fn(L, "getModules", gg_get_modules);
     l_reg_fn(L, "attach", gg_attach);
