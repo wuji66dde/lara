@@ -8,5 +8,7 @@
 	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>LARA debug service</string>
 </dict>
 </plist>

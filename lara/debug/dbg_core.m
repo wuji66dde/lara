@@ -205,7 +205,19 @@ void dbg_detach(void) {
 int dbg_is_attached(void) { return g_ctx.valid; }
 pid_t dbg_attached_pid(void) { return g_ctx.valid ? g_ctx.pid : -1; }
 
-int dbg_thread_list(void) { return g_thread_count; }
+int dbg_thread_list(void) {
+    dbg_global_lock();
+    if (!g_ctx.valid) { dbg_global_unlock(); return 0; }
+    g_thread_count = 0;
+    uint64_t cur = ds_kread64(g_ctx.task + off_task_threads_next);
+    while (cur && g_thread_count < DBG_MAX_THREADS) {
+        g_threads[g_thread_count++] = cur;
+        cur = ds_kread64(cur + off_thread_task_threads_next);
+    }
+    int n = g_thread_count;
+    dbg_global_unlock();
+    return n;
+}
 int dbg_thread_count(void) { return g_thread_count; }
 uint64_t dbg_thread_at(int idx) {
     if (idx < 0 || idx >= g_thread_count) return 0;

@@ -133,12 +133,12 @@ struct lara: App {
     }
 
     private func handlebg() {
-        guard mgr.rcready else { return }
         let keepSpringBoardRemoteCallAlive = UserDefaults.standard.bool(forKey: "keepSpringBoardRemoteCallAliveIOS16")
         if keepSpringBoardRemoteCallAlive {
             BgKeeper.shared.start()
-            return
         }
+        guard mgr.rcready else { return }
+        if keepSpringBoardRemoteCallAlive { return }
         BgKeeper.shared.stop()
 
         var bgTask: UIBackgroundTaskIdentifier = .invalid
