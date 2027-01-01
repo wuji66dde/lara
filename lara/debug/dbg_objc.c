@@ -153,10 +153,36 @@ static void dump_props(W *w, uint64_t pl);
 static void dump_ivars(W *w, uint64_t ivl);
 static void dump_methods(W *w, uint64_t ml, char sign);
 
+/* 判断 addr 处是否像一个可读名字串（非空、至少 2 个正常字符） */
+static int plausible_str(W *w, uint64_t addr) {
+    if (addr < 0x10000) return 0;
+    char tmp[64];
+    rdstr(w->rd, w->ctx, addr, tmp, (int)sizeof(tmp));
+    if (!tmp[0]) return 0;
+    int good = 0;
+    for (char *q = tmp; *q; q++) if (*q != '?') good++;
+    return good >= 2;
+}
+
+/* bits 可能是 class_ro_t 直指，也可能是 class_rw_t（ro 在其 +8）：按名字可读性自适应 */
+static uint64_t resolve_ro(W *w, uint64_t bits) {
+    dbg_rd_fn rd = w->rd; void *ctx = w->ctx;
+    uint64_t b = bits & ~7ULL;
+    if (!b) return 0;
+    uint64_t nm = DBG_STRIP_PAC(r64(rd, ctx, b + 24));
+    if (plausible_str(w, nm)) return b;
+    uint64_t rwe = DBG_STRIP_PAC(r64(rd, ctx, b + 8)) & ~7ULL;
+    if (rwe) {
+        uint64_t nm2 = DBG_STRIP_PAC(r64(rd, ctx, rwe + 24));
+        if (plausible_str(w, nm2)) return rwe;
+    }
+    return b;
+}
+
 static int dump_class(W *w, uint64_t cls, const char *filter) {
     dbg_rd_fn rd = w->rd; void *ctx = w->ctx;
     uint64_t data = DBG_STRIP_PAC(r64(rd, ctx, cls + 0x20));
-    uint64_t ro = data & FAST_DATA_MASK;
+    uint64_t ro = resolve_ro(w, data & 0xFFFFFFFFFULL);
     if (!ro) return 0;
     char name[200];
     rdstr(rd, ctx, DBG_STRIP_PAC(r64(rd, ctx, ro + 24)), name, (int)sizeof(name));
@@ -167,7 +193,7 @@ static int dump_class(W *w, uint64_t cls, const char *filter) {
     /* 类方法在元类（isa）的 ro->baseMethods */
     uint64_t meta = DBG_STRIP_PAC(r64(rd, ctx, cls));
     if (meta && meta != cls) {
-        uint64_t mro = DBG_STRIP_PAC(r64(rd, ctx, meta + 0x20)) & FAST_DATA_MASK;
+        uint64_t mro = resolve_ro(w, DBG_STRIP_PAC(r64(rd, ctx, meta + 0x20)) & 0xFFFFFFFFFULL);
         if (mro) dump_methods(w, DBG_STRIP_PAC(r64(rd, ctx, mro + 0x20)), '+');
     }
     dump_methods(w, DBG_STRIP_PAC(r64(rd, ctx, ro + 0x20)), '-');
@@ -195,6 +221,14 @@ static void dump_methods(W *w, uint64_t ml, char sign) {
             int32_t to = r32s(rd, ctx, e + 4);
             int32_t io = r32s(rd, ctx, e + 8);
             namep = (uint64_t)((int64_t)e + no);
+            {
+                char probe[4];
+                rdstr(rd, ctx, namep, probe, (int)sizeof(probe));
+                if (!probe[0] || probe[0] == '?') {
+                    uint64_t sel = DBG_STRIP_PAC(r64(rd, ctx, namep));
+                    if (sel >= 0x10000) namep = sel;
+                }
+            }
             rdstr(rd, ctx, (uint64_t)((int64_t)(e + 4) + to), types, (int)sizeof(types));
             imp = (uint64_t)((int64_t)(e + 8) + io);
         } else {
