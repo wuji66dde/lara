@@ -1,11 +1,14 @@
 //
-//  D0Test.m
+//  D0Test.m  (v2 — 逻辑审查修复版)
 //  LARA-DBG D0 验证：
 //   1) vmmapremotepage 映射 → 写入 → 再映射读回（验证写回是否落到目标进程）
 //   2) task->threads 链表遍历（线程枚举）
 //
-// 依赖 LARA 既有符号：ds_kread64 / procbypid / taskbyproc / task_get_vm_map /
-//                      vmmapiterateentries / vmmapremotepage / off_* 偏移
+//  v2 修复（逻辑审查）：
+//   - vmmapremotepage 返回的 port 之前没 dealloc（泄漏）→ 统一 d0_unmap
+//   - 远程写候选页跳过 Mach-O 头（0xfeedfacf 等）
+//   - 尝试次数上限（attempts <= 16），失败也计数，避免遍历整表 O(n^2)
+//   - 全局互斥，防止两次测试并发（vmcreateshmemwithobj 会写自身 vm_map entry）
 //
 
 #import <Foundation/Foundation.h>
@@ -14,6 +17,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <mach/mach.h>
 
@@ -24,11 +28,12 @@
 
 extern kern_return_t mach_vm_deallocate(task_t task, mach_vm_address_t addr, mach_vm_size_t size);
 
-#define D0_PAGE 0x4000u          /* arm64 iOS 页大小 16KB */
+#define D0_PAGE 0x4000u
 #define D0_LOG_CAP (64 * 1024)
 
 static char g_d0log[D0_LOG_CAP];
 static int  g_d0len = 0;
+static pthread_mutex_t g_d0_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void L(const char *fmt, ...) {
     char buf[1024];
@@ -46,7 +51,19 @@ static void L(const char *fmt, ...) {
     printf("[D0] %s\n", buf);
 }
 
-/* ---------- 1. 自进程：自映射写回（先证明 vmmapremotepage 的别名映射可写） ---------- */
+/* 释放一页映射：vm_deallocate + port deallocate（v2 新增） */
+static void d0_unmap(struct vmshmem *s) {
+    if (!s || !s->used) return;
+    if (s->localAddress) {
+        mach_vm_deallocate(mach_task_self_, s->localAddress, D0_PAGE);
+    }
+    if (s->port) {
+        mach_port_deallocate(mach_task_self_, (mach_port_t)s->port);
+    }
+    s->used = false;
+}
+
+/* ---------- 1. 自进程：自映射写回 ---------- */
 
 static void d0_self_write(void) {
     uint64_t proc = procbypid(getpid());
@@ -68,11 +85,11 @@ static void d0_self_write(void) {
         volatile uint32_t *slot = (volatile uint32_t *)((uintptr_t)sh.localAddress + off);
         uint32_t before = *slot;
         *slot = 0xDEADBEEFu;
-        uint32_t after = *(volatile uint32_t *)p;   /* 从原地址看 */
+        uint32_t after = *(volatile uint32_t *)p;
         L("[self] before=%#x after=%#x -> %s", before, after,
           (after == 0xDEADBEEFu) ? "ALIAS WRITE OK" : "alias write NOT visible");
-        *slot = before;                              /* 还原 */
-        mach_vm_deallocate(mach_task_self_, sh.localAddress, D0_PAGE);
+        *slot = before;
+        d0_unmap(&sh);
     }
     free(p);
 }
@@ -98,6 +115,11 @@ static void d0_threads(pid_t pid) {
 
 /* ---------- 3. 远程进程：vmmapremotepage 写入是否落回目标 ---------- */
 
+static int is_macho_magic(uint32_t v) {
+    return v == 0xfeedfacf || v == 0xfeedface || v == 0xcffaedfe ||
+           v == 0xbebafeca || v == 0xcafebabe || v == 0xfecaedfe;
+}
+
 static void d0_remote_write(pid_t pid) {
     uint64_t proc = procbypid(pid);
     if (!proc) { L("[write] pid=%d proc not found", pid); return; }
@@ -105,30 +127,38 @@ static void d0_remote_write(pid_t pid) {
     uint64_t vmMap = task ? task_get_vm_map(task) : 0;
     if (!vmMap) { L("[write] pid=%d no vm_map", pid); return; }
 
-    __block int tried = 0;
+    __block int attempts = 0;
     __block int ok = 0;
     __block uint64_t ok_addr = 0;
 
     vmmapiterateentries(vmMap, ^(uint64_t start, uint64_t end, uint64_t entry, BOOL *stop) {
-        if (ok || tried >= 8) { *stop = YES; return; }
+        if (ok || attempts >= 16) { *stop = YES; return; }
         if (start == 0 || start >= 0xffffff8000000000ULL) return;
         if (end <= start || (end - start) < 0x10000ULL) return;
 
         uint64_t addr = start;
         struct vmshmem s = vmmapremotepage(vmMap, addr);
+        attempts++;
         if (!s.used) return;
-        tried++;
 
         volatile uint32_t *slot = (volatile uint32_t *)(uintptr_t)s.localAddress;
         uint32_t v0 = *slot;
+
+        /* 跳过 Mach-O 头（避免改到代码文件头）；D0 曾经命中过 Settings 的 __TEXT 头 */
+        if (is_macho_magic(v0)) {
+            L("[write] skip macho-header page %#llx (magic %#x)", addr, v0);
+            d0_unmap(&s);
+            return;
+        }
+
         *slot = v0 ^ 0xA5A5A5A5u;
 
-        struct vmshmem s2 = vmmapremotepage(vmMap, addr);   /* 二次映射，独立路径读回 */
+        struct vmshmem s2 = vmmapremotepage(vmMap, addr);
         uint32_t v1 = s2.used ? *(volatile uint32_t *)(uintptr_t)s2.localAddress : 0;
-        if (s2.used) mach_vm_deallocate(mach_task_self_, s2.localAddress, D0_PAGE);
+        d0_unmap(&s2);
 
-        *slot = v0;                                         /* 还原 */
-        mach_vm_deallocate(mach_task_self_, s.localAddress, D0_PAGE);
+        *slot = v0;                 /* 还原 */
+        d0_unmap(&s);
 
         int hit = (v1 == (v0 ^ 0xA5A5A5A5u));
         L("[write] addr=%#llx v0=%#x wrote=%#x re-read=%#x -> %s",
@@ -136,21 +166,24 @@ static void d0_remote_write(pid_t pid) {
         if (hit) { ok = 1; ok_addr = addr; }
     });
 
-    L("[write] pid=%d result=%s addr=%#llx tried=%d", pid, ok ? "PASS" : "FAIL/UNKNOWN", ok_addr, tried);
+    L("[write] pid=%d result=%s addr=%#llx attempts=%d", pid, ok ? "PASS" : "FAIL/UNKNOWN", ok_addr, attempts);
 }
 
 /* ---------- 入口 ---------- */
 
 void d0_run_all(pid_t target_pid) {
+    pthread_mutex_lock(&g_d0_lock);
+
     g_d0len = 0;
     g_d0log[0] = 0;
 
     if (target_pid <= 0) target_pid = getpid();
 
-    L("=== LARA-DBG D0 test ===");
+    L("=== LARA-DBG D0 test (v2) ===");
     L("self pid=%d target pid=%d ds_is_ready=%d", getpid(), target_pid, (int)ds_is_ready());
     if (!ds_is_ready()) {
         L("exploit 未就绪：请先 Run Exploit -> Initialize System");
+        pthread_mutex_unlock(&g_d0_lock);
         return;
     }
 
@@ -169,6 +202,8 @@ void d0_run_all(pid_t target_pid) {
                                                            encoding:NSUTF8StringEncoding
                                                               error:&err];
     L("save %s -> %s", path.UTF8String, wok ? "ok" : (err ? err.localizedDescription.UTF8String : "failed"));
+
+    pthread_mutex_unlock(&g_d0_lock);
 }
 
 const char *d0_result_log(void) {
