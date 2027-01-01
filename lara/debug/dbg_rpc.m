@@ -211,7 +211,66 @@ static NSDictionary *handleReq(NSDictionary *req) {
                                      @"orig": @(orig), @"enabled": @(en), @"hits": @(hits)}];
             }
             res[@"count"] = @(n); res[@"list"] = arr;
-        } else {
+                } else if ([cmd isEqualToString:@"search_bytes"]) {
+            NSString *hs = a[@"hex"];
+            if (![hs isKindOfClass:[NSString class]]) { res[@"err"] = @(-2); }
+            else {
+                NSArray *toks = [hs componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                NSMutableData *pd = [NSMutableData data], *md = [NSMutableData data];
+                for (NSString *tk in toks) {
+                    if (tk.length == 0) continue;
+                    if ([tk isEqualToString:@"??"] || [tk isEqualToString:@"?"]) {
+                        uint8_t z = 0, m = 0;
+                        [pd appendBytes:&z length:1]; [md appendBytes:&m length:1];
+                    } else {
+                        unsigned int v = 0;
+                        if (sscanf(tk.UTF8String, "%2x", &v) != 1) continue;
+                        uint8_t b = (uint8_t)v, m = 0xFF;
+                        [pd appendBytes:&b length:1]; [md appendBytes:&m length:1];
+                    }
+                }
+                uint64_t st = numOf(a[@"start"]);
+                uint64_t en = (a[@"end"] == nil) ? UINT64_MAX : numOf(a[@"end"]);
+                int r = dbg_search_bytes(st, en, (const uint8_t *)pd.bytes, (const uint8_t *)md.bytes, (int)pd.length, (int)numOf(a[@"align"]));
+                res[@"count"] = @(r); res[@"list"] = searchListJSON(200);
+            }
+        } else if ([cmd isEqualToString:@"freeze_add"]) {
+            uint64_t ad = numOf(a[@"addr"]); NSString *hs = a[@"hex"];
+            if (![hs isKindOfClass:[NSString class]] || hs.length == 0 || hs.length > 32) { res[@"err"] = @(-2); }
+            else {
+                uint8_t bb[16]; int n = (int)hs.length / 2; if (n > 16) n = 16;
+                for (int i = 0; i < n; i++) { unsigned int v = 0; sscanf(hs.UTF8String + i * 2, "%2x", &v); bb[i] = (uint8_t)v; }
+                res[@"idx"] = @(dbg_freeze_add(ad, bb, n));
+            }
+        } else if ([cmd isEqualToString:@"freeze_del"]) {
+            res[@"err"] = @(dbg_freeze_del((int)numOf(a[@"idx"])));
+        } else if ([cmd isEqualToString:@"freeze_list"]) {
+            int n = dbg_freeze_count();
+            NSMutableArray *arr = [NSMutableArray array];
+            for (int i = 0; i < 64; i++) {
+                uint64_t ad = 0; uint8_t bb[16]; int len = 0;
+                if (dbg_freeze_get(i, &ad, bb, &len) == 0)
+                    [arr addObject:@{@"idx": @(i), @"addr": [NSString stringWithFormat:@"%#llx", ad], @"len": @(len), @"hex": toHex(bb, len)}];
+            }
+            res[@"count"] = @(n); res[@"list"] = arr;
+        } else if ([cmd isEqualToString:@"freeze_tick"]) {
+            res[@"written"] = @(dbg_freeze_tick());
+        } else if ([cmd isEqualToString:@"dump"]) {
+            uint64_t ad = numOf(a[@"addr"]);
+            uint32_t ln = (uint32_t)numOf(a[@"len"]);
+            NSString *path = [a[@"path"] isKindOfClass:[NSString class]] ? a[@"path"] : @"/var/mobile/Media/lara-dbg/dump.bin";
+            res[@"err"] = @(dbg_dump(ad, ln, path.UTF8String));
+        } else if ([cmd isEqualToString:@"write_many"]) {
+            NSString *hs = a[@"hex"]; NSArray *arr = a[@"addrs"];
+            if (![hs isKindOfClass:[NSString class]] || ![arr isKindOfClass:[NSArray class]] || arr.count == 0) { res[@"err"] = @(-2); }
+            else {
+                int n = (int)hs.length / 2; if (n > 16) n = 16;
+                uint8_t bb[16]; for (int i = 0; i < n; i++) { unsigned int v = 0; sscanf(hs.UTF8String + i * 2, "%2x", &v); bb[i] = (uint8_t)v; }
+                uint64_t ad[256]; int cnt = 0;
+                for (id o in arr) { if (cnt >= 256) break; ad[cnt++] = numOf(o); }
+                res[@"ok"] = @(dbg_write_many(ad, bb, n, cnt));
+            }
+} else {
             res[@"err"] = @(-404);
         }
     } @catch (NSException *e) {

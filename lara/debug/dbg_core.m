@@ -672,3 +672,172 @@ int dbg_search_next_ex(int type, int cmp, const void *val, const void *val2,
     g_search_busy = 0;
     return n;
 }
+/* ---------- bytes / AOB search ---------- */
+int dbg_search_bytes(uint64_t start, uint64_t end, const uint8_t *pat, const uint8_t *mask, int plen, int align) {
+    if (g_search_busy) return -5;
+    if (!pat || plen <= 0 || plen > 4096) return -2;
+    if (align <= 0) align = 1;
+    if (align > 8) align = 8;
+
+    uint8_t *pbuf = (uint8_t *)malloc((size_t)plen);
+    uint8_t *mbuf = (uint8_t *)malloc((size_t)plen);
+    if (!pbuf || !mbuf) { free(pbuf); free(mbuf); return -9; }
+    memcpy(pbuf, pat, (size_t)plen);
+    for (int i = 0; i < plen; i++) mbuf[i] = (mask ? mask[i] : 0xFF);
+
+    g_search_busy = 1; g_search_cancel = 0; g_search_pct = 0;
+
+    uint64_t rss[DBG_MAX_REGIONS], ree[DBG_MAX_REGIONS];
+    __block int rcount = 0;
+    uint64_t vmMap = 0;
+    dbg_global_lock();
+    if (!g_ctx.valid) { dbg_global_unlock(); g_search_busy = 0; free(pbuf); free(mbuf); return -1; }
+    vmMap = g_ctx.vmMap;
+    vmmapiterateentries(vmMap, ^(uint64_t s, uint64_t e, uint64_t entry, BOOL *stop) {
+        if (rcount >= DBG_MAX_REGIONS) { *stop = YES; return; }
+        if (s == 0 || s >= 0xffffff8000000000ULL) return;
+        if (e <= s) return;
+        rss[rcount] = s; ree[rcount] = e; rcount++;
+    });
+    g_sres_count = 0;
+    dbg_global_unlock();
+
+    uint8_t *buf = (uint8_t *)malloc(DBG_PAGE);
+    if (!buf) { g_search_busy = 0; free(pbuf); free(mbuf); return -9; }
+
+    for (int ri = 0; ri < rcount && g_sres_count < DBG_SEARCH_MAX && !g_search_cancel; ri++) {
+        g_search_pct = (rcount > 1) ? (ri * 100 / rcount) : 0;
+        uint64_t rs = rss[ri], re = ree[ri];
+        if (re <= start || rs >= end) continue;
+        if (rs < start) rs = start;
+        if (re > end) re = end;
+
+        uint64_t page = rs & ~((uint64_t)DBG_PAGE - 1);
+        while (page < re && g_sres_count < DBG_SEARCH_MAX && !g_search_cancel) {
+            int okmap = 0;
+            dbg_global_lock();
+            struct vmshmem s = vmmapremotepage(vmMap, page);
+            if (s.used) {
+                memcpy(buf, (const void *)(uintptr_t)s.localAddress, DBG_PAGE);
+                okmap = 1;
+                dbg_page_unmap(&s);
+            }
+            dbg_global_unlock();
+            if (okmap) {
+                uint64_t ps = (rs > page) ? rs : page;
+                uint64_t pe = (re < page + DBG_PAGE) ? re : page + DBG_PAGE;
+                int off0 = (int)(ps - page), offe = (int)(pe - page);
+                for (int o = off0; o + plen <= offe; o += align) {
+                    int ok = 1;
+                    for (int k = 0; k < plen; k++) {
+                        if (mbuf[k] && ((buf[o + k] ^ pbuf[k]) & mbuf[k])) { ok = 0; break; }
+                    }
+                    if (ok) {
+                        dbg_global_lock();
+                        g_sres[g_sres_count] = page + (uint64_t)o;
+                        memset(g_sres_prev[g_sres_count], 0, 8);
+                        g_sres_count++;
+                        dbg_global_unlock();
+                        if (g_sres_count >= DBG_SEARCH_MAX) break;
+                    }
+                }
+            }
+            page += DBG_PAGE;
+        }
+    }
+    free(buf); free(pbuf); free(mbuf);
+    dbg_global_lock();
+    int n = g_sres_count;
+    dbg_global_unlock();
+    g_search_pct = 100;
+    g_search_busy = 0;
+    return n;
+}
+
+/* ---------- freeze list ---------- */
+typedef struct { int used; uint64_t addr; int len; uint8_t data[16]; } dbg_freeze_t;
+static dbg_freeze_t g_frz[64];
+
+int dbg_freeze_add(uint64_t addr, const void *data, int len) {
+    if (!data || len <= 0 || len > 16) return -2;
+    dbg_global_lock();
+    if (!g_ctx.valid) { dbg_global_unlock(); return -1; }
+    int idx = -1;
+    for (int i = 0; i < 64; i++) {
+        if (g_frz[i].used && g_frz[i].addr == addr) { idx = i; break; }
+        if (!g_frz[i].used && idx < 0) idx = i;
+    }
+    if (idx < 0) { dbg_global_unlock(); return -3; }
+    g_frz[idx].used = 1; g_frz[idx].addr = addr; g_frz[idx].len = len;
+    memset(g_frz[idx].data, 0, sizeof(g_frz[idx].data));
+    memcpy(g_frz[idx].data, data, (size_t)len);
+    dbg_global_unlock();
+    return idx;
+}
+
+int dbg_freeze_del(int idx) {
+    dbg_global_lock();
+    if (idx < 0 || idx >= 64 || !g_frz[idx].used) { dbg_global_unlock(); return -1; }
+    memset(&g_frz[idx], 0, sizeof(g_frz[idx]));
+    dbg_global_unlock();
+    return 0;
+}
+
+int dbg_freeze_count(void) {
+    int n = 0;
+    for (int i = 0; i < 64; i++) if (g_frz[i].used) n++;
+    return n;
+}
+
+int dbg_freeze_get(int idx, uint64_t *addr, uint8_t *data, int *len) {
+    if (idx < 0 || idx >= 64 || !g_frz[idx].used) return -1;
+    if (addr) *addr = g_frz[idx].addr;
+    if (len) *len = g_frz[idx].len;
+    if (data) memcpy(data, g_frz[idx].data, (size_t)g_frz[idx].len);
+    return 0;
+}
+
+int dbg_freeze_tick(void) {
+    int n = 0;
+    dbg_global_lock();
+    if (!g_ctx.valid) { dbg_global_unlock(); return -1; }
+    for (int i = 0; i < 64; i++) {
+        if (!g_frz[i].used) continue;
+        if (dbg_mem_write_locked(g_frz[i].addr, g_frz[i].data, (uint32_t)g_frz[i].len) == 0) n++;
+    }
+    dbg_global_unlock();
+    return n;
+}
+
+void dbg_freeze_clear(void) { memset(g_frz, 0, sizeof(g_frz)); }
+
+/* ---------- dump ---------- */
+int dbg_dump(uint64_t addr, uint32_t len, const char *path) {
+    if (!path || !g_ctx.valid) return -1;
+    if (len == 0 || len > 256u * 1024u * 1024u) return -2;
+    FILE *f = fopen(path, "wb");
+    if (!f) return -3;
+    uint8_t *buf = (uint8_t *)malloc(0x10000);
+    if (!buf) { fclose(f); return -9; }
+    uint32_t done = 0;
+    while (done < len) {
+        uint32_t n = (len - done > 0x10000) ? 0x10000 : (len - done);
+        int r = dbg_mem_read(addr + done, buf, n);
+        if (r != 0) memset(buf, 0, n);
+        fwrite(buf, 1, n, f);
+        done += n;
+    }
+    free(buf);
+    fclose(f);
+    return 0;
+}
+
+/* ---------- batch write ---------- */
+int dbg_write_many(const uint64_t *addrs, const void *data, int size, int count) {
+    if (!addrs || !data || size <= 0 || count <= 0) return -2;
+    int ok = 0;
+    for (int i = 0; i < count; i++) {
+        if (dbg_mem_write(addrs[i], data, (uint32_t)size) == 0) ok++;
+    }
+    return ok;
+}

@@ -85,3 +85,17 @@ void     dbg_search_cancel(void);
 #endif
 
 #endif /* dbg_core_h */
+
+/* bytes/string/AOB search: mask[i]=0xFF must match, 0 = wildcard (??) */
+int      dbg_search_bytes(uint64_t start, uint64_t end, const uint8_t *pat, const uint8_t *mask, int plen, int align);
+/* freeze list */
+int      dbg_freeze_add(uint64_t addr, const void *data, int len);
+int      dbg_freeze_del(int idx);
+int      dbg_freeze_count(void);
+int      dbg_freeze_get(int idx, uint64_t *addr, uint8_t *data, int *len);
+int      dbg_freeze_tick(void);
+void     dbg_freeze_clear(void);
+/* dump memory to file */
+int      dbg_dump(uint64_t addr, uint32_t len, const char *path);
+/* batch write: same data to N addresses */
+int      dbg_write_many(const uint64_t *addrs, const void *data, int size, int count);
