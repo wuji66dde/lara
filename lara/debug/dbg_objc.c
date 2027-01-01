@@ -12,6 +12,14 @@
 #define LC_SEGMENT_64 0x19u
 #define FAST_DATA_MASK 0x00007ffffffffff8ULL
 
+/* arm64e PAC 指针去签名（ptrauth_strip 只清签名位，不需要 key 正确；非 arm64e 恒等） */
+#if defined(__arm64e__) && __has_include(<ptrauth.h>)
+#include <ptrauth.h>
+#define DBG_STRIP_PAC(v) ((uint64_t)(uintptr_t)__builtin_ptrauth_strip((void *)(uintptr_t)(v), ptrauth_key_asda))
+#else
+#define DBG_STRIP_PAC(v) (v)
+#endif
+
 typedef struct {
     dbg_rd_fn rd;
     void *ctx;
@@ -91,7 +99,7 @@ static int find_sect(dbg_rd_fn rd, void *ctx, uint64_t base, const char *want, s
             for (uint32_t s = 0; s < nsects && so + 80 <= off + csz; s++, so += 80) {
                 if (strncmp((const char *)(buf + so), want, 16) == 0) {
                     int64_t slide = text_vm ? (int64_t)(base - text_vm) : 0;
-                    out->addr = ld64(buf + so + 32) + (uint64_t)slide;
+                    out->addr = DBG_STRIP_PAC(ld64(buf + so + 32)) + (uint64_t)slide;
                     out->size = ld64(buf + so + 40);
                     found = 1;
                     break;
@@ -110,24 +118,24 @@ static void dump_methods(W *w, uint64_t ml, char sign);
 
 static int dump_class(W *w, uint64_t cls, const char *filter) {
     dbg_rd_fn rd = w->rd; void *ctx = w->ctx;
-    uint64_t data = r64(rd, ctx, cls + 0x20);
+    uint64_t data = DBG_STRIP_PAC(r64(rd, ctx, cls + 0x20));
     uint64_t ro = data & FAST_DATA_MASK;
     if (!ro) return 0;
     char name[200];
-    rdstr(rd, ctx, r64(rd, ctx, ro + 24), name, (int)sizeof(name));
+    rdstr(rd, ctx, DBG_STRIP_PAC(r64(rd, ctx, ro + 24)), name, (int)sizeof(name));
     if (!name[0]) return 0;
     if (filter && filter[0] && !strstr(name, filter)) return 0;
     if (!app(w, "C 0x%llx %s\n", (unsigned long long)cls, name)) return 0;
 
     /* 类方法在元类（isa）的 ro->baseMethods */
-    uint64_t meta = r64(rd, ctx, cls);
+    uint64_t meta = DBG_STRIP_PAC(r64(rd, ctx, cls));
     if (meta && meta != cls) {
-        uint64_t mro = r64(rd, ctx, meta + 0x20) & FAST_DATA_MASK;
-        if (mro) dump_methods(w, r64(rd, ctx, mro + 0x20), '+');
+        uint64_t mro = DBG_STRIP_PAC(r64(rd, ctx, meta + 0x20)) & FAST_DATA_MASK;
+        if (mro) dump_methods(w, DBG_STRIP_PAC(r64(rd, ctx, mro + 0x20)), '+');
     }
-    dump_methods(w, r64(rd, ctx, ro + 0x20), '-');
-    dump_props(w, r64(rd, ctx, ro + 0x40));
-    dump_ivars(w, r64(rd, ctx, ro + 0x30));
+    dump_methods(w, DBG_STRIP_PAC(r64(rd, ctx, ro + 0x20)), '-');
+    dump_props(w, DBG_STRIP_PAC(r64(rd, ctx, ro + 0x40)));
+    dump_ivars(w, DBG_STRIP_PAC(r64(rd, ctx, ro + 0x30)));
     return 1;
 }
 
@@ -153,9 +161,9 @@ static void dump_methods(W *w, uint64_t ml, char sign) {
             rdstr(rd, ctx, (uint64_t)((int64_t)(e + 4) + to), types, (int)sizeof(types));
             imp = (uint64_t)((int64_t)(e + 8) + io);
         } else {
-            namep = r64(rd, ctx, e);
-            uint64_t tp = r64(rd, ctx, e + 8);
-            imp = r64(rd, ctx, e + 16);
+            namep = DBG_STRIP_PAC(r64(rd, ctx, e));
+            uint64_t tp = DBG_STRIP_PAC(r64(rd, ctx, e + 8));
+            imp = DBG_STRIP_PAC(r64(rd, ctx, e + 16));
             rdstr(rd, ctx, tp, types, (int)sizeof(types));
         }
         rdstr(rd, ctx, namep, sel, (int)sizeof(sel));
@@ -183,8 +191,8 @@ static void dump_props(W *w, uint64_t pl) {
             rdstr(rd, ctx, (uint64_t)((int64_t)e + no), nm, (int)sizeof(nm));
             rdstr(rd, ctx, (uint64_t)((int64_t)(e + 4) + ao), at, (int)sizeof(at));
         } else {
-            rdstr(rd, ctx, r64(rd, ctx, e), nm, (int)sizeof(nm));
-            rdstr(rd, ctx, r64(rd, ctx, e + 8), at, (int)sizeof(at));
+            rdstr(rd, ctx, DBG_STRIP_PAC(r64(rd, ctx, e)), nm, (int)sizeof(nm));
+            rdstr(rd, ctx, DBG_STRIP_PAC(r64(rd, ctx, e + 8)), at, (int)sizeof(at));
         }
         if (!nm[0]) continue;
         if (!app(w, "P %s %s\n", nm, at)) break;
@@ -212,10 +220,10 @@ static void dump_ivars(W *w, uint64_t ivl) {
             if (!nm[0]) continue;
             if (!app(w, "V - %s %s\n", nm, ty)) break;
         } else {
-            uint64_t offp = r64(rd, ctx, e);
+            uint64_t offp = DBG_STRIP_PAC(r64(rd, ctx, e));
             uint32_t off = offp ? r32(rd, ctx, offp) : 0;
-            rdstr(rd, ctx, r64(rd, ctx, e + 8), nm, (int)sizeof(nm));
-            rdstr(rd, ctx, r64(rd, ctx, e + 16), ty, (int)sizeof(ty));
+            rdstr(rd, ctx, DBG_STRIP_PAC(r64(rd, ctx, e + 8)), nm, (int)sizeof(nm));
+            rdstr(rd, ctx, DBG_STRIP_PAC(r64(rd, ctx, e + 16)), ty, (int)sizeof(ty));
             if (!nm[0]) continue;
             if (!app(w, "V 0x%x %s %s\n", off, nm, ty)) break;
         }
@@ -236,7 +244,7 @@ int dbg_objc_dump(dbg_rd_fn rd, void *ctx, uint64_t mod_base,
     W w = { rd, ctx, out, outsz, 0 };
     int classes = 0;
     for (int i = 0; i < n && classes < max_classes && w.used + 256 < outsz; i++) {
-        uint64_t cls = r64(rd, ctx, sec.addr + (uint64_t)i * 8);
+        uint64_t cls = DBG_STRIP_PAC(r64(rd, ctx, sec.addr + (uint64_t)i * 8));
         if (cls < 0x10000) continue;
         classes += dump_class(&w, cls, filter);
     }
