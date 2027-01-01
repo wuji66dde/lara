@@ -1,4 +1,4 @@
-﻿//
+//
 //  lara-Bridging-Header.h
 //  lara
 //
@@ -23,6 +23,7 @@
 #import "vm.h"
 #import "D0Test.h"
 #import "dbg_core.h"
+#import "dbg_rpc.h"
 
 #import <zlib.h>
 

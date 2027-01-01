@@ -33,6 +33,7 @@ struct DebugView: View {
     @State private var searchResults: [String] = []
     @State private var searchInfo: String = ""
     @State private var modules: [String] = []
+    @State private var mcpOn: Bool = false
 
     var body: some View {
         Form {
@@ -100,6 +101,25 @@ struct DebugView: View {
                     refreshBps()
                 }
                 .disabled(dbg_is_attached() == 0)
+            }
+
+            Section(header: Text("MCP 服务（TCP/NDJSON，端口 7777）")) {
+                HStack {
+                    Text(mcpOn ? "运行中" : "已停止")
+                        .foregroundColor(mcpOn ? .green : .secondary)
+                    Spacer()
+                    Text("电脑: lara_mcp.py")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
+                Button(mcpOn ? "停止 MCP 服务" : "启动 MCP 服务") {
+                    if mcpOn {
+                        dbg_rpc_stop()
+                        mcpOn = false
+                    } else {
+                        _ = dbg_rpc_start(7777)
+                        mcpOn = (dbg_rpc_running() != 0)
+                    }
+                }
             }
 
             Section(header: Text("搜索内存（GG 风格）")) {
