@@ -56,6 +56,7 @@ static int      g_thread_count = 0;
 
 static uint64_t g_rstart[DBG_MAX_REGIONS];
 static uint64_t g_rend[DBG_MAX_REGIONS];
+static uint64_t g_rmap[DBG_MAX_REGIONS];
 static int      g_rcount = 0;
 
 static dbg_bp_t g_bps[DBG_MAX_BP];
@@ -251,8 +252,10 @@ int dbg_attach_pid(pid_t pid) {
                             if (end <= start) return;
                             g_rstart[g_rcount] = start;
                             g_rend[g_rcount]   = end;
+                            g_rmap[g_rcount]   = vmMap;
                             g_rcount++;
                         });
+                        dbg_expand_submaps();
                         g_attach_stage = 7; dbg_scan_modules_locked();
                         g_sres_count = 0;
                     }
@@ -443,6 +446,26 @@ void dbg_bp_clear(void) {
 
 /* ---------- 模块（按区间扫 Mach-O magic） ---------- */
 
+
+static void dbg_expand_submaps(void) {
+    int orig = g_rcount;
+    for (int i = 0; i < orig && g_rcount < DBG_MAX_REGIONS; i++) {
+        @try {
+            uint64_t ent = vmmapfindentry(g_rmap[i], g_rstart[i]);
+            if (!ent) continue;
+            struct vmmapentry e; memset(&e, 0, sizeof(e));
+            ds_kreadbuf(ent, &e, sizeof(e));
+            if (!e.is_sub_map) continue;
+            uint64_t sub = (uint64_t)e.vme_submap;
+            if (!sub) continue;
+            vmmapiterateentries(sub, ^(uint64_t s, uint64_t en, uint64_t ent2, BOOL *stop) {
+                if (g_rcount >= DBG_MAX_REGIONS) { *stop = YES; return; }
+                if (s == 0 || s >= 0xffffff8000000000ULL || en <= s) return;
+                g_rstart[g_rcount] = s; g_rend[g_rcount] = en; g_rmap[g_rcount] = sub; g_rcount++;
+            });
+        } @catch (NSException *ex) { g_skip_submap++; }
+    }
+}
 static void dbg_scan_modules_locked(void) {
     g_mod_count = 0;
     for (int i = 0; i < g_rcount && g_mod_count < 256; i++) {
@@ -451,15 +474,15 @@ static void dbg_scan_modules_locked(void) {
             if (re - rs < 0x1000) continue;
             uint64_t page = rs & ~((uint64_t)DBG_PAGE - 1);
             uint32_t magic = 0;
-            struct vmshmem s = dbg_map_page_safe(g_ctx.vmMap, rs);
+            struct vmshmem s = dbg_map_page_safe(g_rmap[i], rs);
             if (s.used) {
                 magic = *(volatile uint32_t *)(uintptr_t)(s.localAddress + (uint32_t)(rs & (DBG_PAGE - 1)));
                 dbg_page_unmap(&s);
             } else {
-                struct vmshmem s2 = dbg_map_page_safe(g_ctx.vmMap, page);
+                struct vmshmem s2 = dbg_map_page_safe(g_rmap[i], page);
                 if (!s2.used) {
                     @try {
-                        uint64_t ent = vmmapfindentry(g_ctx.vmMap, rs);
+                        uint64_t ent = vmmapfindentry(g_rmap[i], rs);
                         if (ent) {
                             struct vmmapentry e; memset(&e, 0, sizeof(e));
                             ds_kreadbuf(ent, &e, sizeof(e));
