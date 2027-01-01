@@ -20,6 +20,8 @@
 #import "persistence.h"
 #import "ota.h"
 #import "screentime.h"
+#import "vm.h"
+#import "D0Test.h"
 
 #import <zlib.h>
 

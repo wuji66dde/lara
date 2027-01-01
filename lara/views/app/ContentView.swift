@@ -31,6 +31,9 @@ struct ContentView: View {
                 ActionsSection
                 DebugSection
                 InlineLogsSection
+                Section {
+                    NavigationLink("D0 验证", destination: D0TestView())
+                }
             }
             .navigationTitle("lara")
             .toolbar {
