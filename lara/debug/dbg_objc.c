@@ -12,10 +12,10 @@
 #define LC_SEGMENT_64 0x19u
 #define FAST_DATA_MASK 0x00007ffffffffff8ULL
 
-/* arm64e PAC 指针去签名（ptrauth_strip 只清签名位，不需要 key 正确；非 arm64e 恒等） */
-#if defined(__arm64e__) && __has_include(<ptrauth.h>)
-#include <ptrauth.h>
-#define DBG_STRIP_PAC(v) ((uint64_t)(uintptr_t)__builtin_ptrauth_strip((void *)(uintptr_t)(v), ptrauth_key_asda))
+/* arm64e 用户指针：低 36 位是地址，高 28 位是 PAC 签名（实测 isa/data/classlist 均如此）。
+ * ptrauth_strip 只清最高若干位，32..47 位仍残留签名，故用 36 位掩码。非 arm64e 恒等。 */
+#if defined(__arm64e__)
+#define DBG_STRIP_PAC(v) ((uint64_t)(v) & 0x0000000FFFFFFFFFULL)
 #else
 #define DBG_STRIP_PAC(v) (v)
 #endif
