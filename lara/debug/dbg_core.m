@@ -28,7 +28,7 @@ extern kern_return_t mach_vm_deallocate(task_t task, mach_vm_address_t addr, mac
 #define DBG_PAGE        0x4000u
 #define DBG_MAX_READ    (1024u * 1024u)
 #define DBG_MAX_THREADS 256
-#define DBG_MAX_REGIONS 512
+#define DBG_MAX_REGIONS 2048
 #define DBG_MAX_BP      64
 
 typedef struct {

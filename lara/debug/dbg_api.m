@@ -202,7 +202,7 @@ NSDictionary *dbg_api_handle(NSDictionary *req) {
             }
             res[@"count"] = @(n); res[@"list"] = arr;
         } else if ([cmd isEqualToString:@"regions"]) {
-            int lim = (int)numOf(a[@"limit"]); if (lim <= 0 || lim > 512) lim = 64;
+            int lim = (int)numOf(a[@"limit"]); if (lim <= 0) lim = 64; if (lim > 2048) lim = 2048;
             int n = dbg_region_count(); if (n > lim) n = lim;
             NSMutableArray *arr = [NSMutableArray arrayWithCapacity:(NSUInteger)n];
             for (int i = 0; i < n; i++) {
