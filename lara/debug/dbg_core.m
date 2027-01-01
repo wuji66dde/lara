@@ -11,6 +11,9 @@
 #include <string.h>
 #include <stdlib.h>
 #include <pthread.h>
+#include <unistd.h>
+#include <time.h>
+#include <stdatomic.h>
 #include <sys/stat.h>
 #include <mach/mach.h>
 
@@ -66,14 +69,55 @@ static uint8_t  g_sres_prev[DBG_SEARCH_MAX][8];
 
 static uint64_t g_mod_base[256];
 static uint64_t g_mod_size[256];
-static int      g_mod_count = 0;
+static _Atomic int g_mod_count = 0;
 
-void dbg_global_lock(void)   { pthread_mutex_lock(&g_lock); }
-void dbg_global_unlock(void) { pthread_mutex_unlock(&g_lock); }
+static _Atomic long g_lock_since_ms = 0;
+static _Atomic int  g_lock_stolen = 0;
+
+static long dbg_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long)(ts.tv_sec * 1000L + ts.tv_nsec / 1000000L);
+}
+
+void dbg_global_lock(void) {
+    pthread_mutex_lock(&g_lock);
+    atomic_store(&g_lock_since_ms, dbg_now_ms());
+    atomic_store(&g_lock_stolen, 0);
+}
+void dbg_global_unlock(void) {
+    if (atomic_exchange(&g_lock_stolen, 0)) {
+        atomic_store(&g_lock_since_ms, 0);
+        return; /* watchdog already forced unlock; avoid releasing someone else's lock */
+    }
+    atomic_store(&g_lock_since_ms, 0);
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void *dbg_watchdog_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        sleep(3);
+        long t = atomic_load(&g_lock_since_ms);
+        if (t != 0 && dbg_now_ms() - t > 30000) {
+            fprintf(stderr, "[DBG] lock held >30s, force unlock\n");
+            atomic_store(&g_lock_since_ms, 0);
+            atomic_store(&g_lock_stolen, 1);
+            pthread_mutex_unlock(&g_lock);
+        }
+    }
+    return NULL;
+}
+
+__attribute__((constructor))
+static void dbg_init_watchdog(void) {
+    pthread_t th;
+    pthread_create(&th, NULL, dbg_watchdog_thread, NULL);
+}
 
 /* ---------- 页映射工具（调用者须持锁） ---------- */
 
-static int g_map_skip = 0;
+static _Atomic int g_map_skip = 0;
 
 static struct vmshmem dbg_map_page_safe(uint64_t vmMap, uint64_t addr) {
     struct vmshmem s;
@@ -83,6 +127,11 @@ static struct vmshmem dbg_map_page_safe(uint64_t vmMap, uint64_t addr) {
     return s;
 }
 int dbg_map_skipped(void) { return g_map_skip; }
+static void dbg_write_skip_log(void) {
+    mkdir("/var/mobile/Media/lara-dbg", 0777);
+    NSString *s = [NSString stringWithFormat:@"skipped=%d\n", g_map_skip];
+    [s writeToFile:@"/var/mobile/Media/lara-dbg/dbg-skipped.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
 
 static void dbg_page_unmap(struct vmshmem *s) {
     if (!s || !s->used) return;
@@ -212,6 +261,7 @@ int dbg_attach_pid(pid_t pid) {
         }
     }
     dbg_global_unlock();
+    if (rc == 0) dbg_write_skip_log();
     return rc;
 }
 

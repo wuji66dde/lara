@@ -36,6 +36,7 @@ struct DebugView: View {
     @State private var modules: [String] = []
     @State private var mcpOn: Bool = false
     @State private var writeInfo: String = ""
+    @State private var skippedText: String = ""
 
     var body: some View {
         Form {
@@ -170,6 +171,7 @@ struct DebugView: View {
                 }
                 .disabled(dbg_is_attached() == 0)
                 Text(searchInfo).font(.footnote).foregroundColor(.secondary)
+                Text(skippedText).font(.footnote).foregroundColor(.orange)
                 ForEach(searchResults, id: \.self) { line in
                     Text(line).font(.system(.footnote, design: .monospaced))
                 }
@@ -236,6 +238,7 @@ struct DebugView: View {
         refreshRegions()
         refreshBps()
         refreshModules()
+        skippedText = "跳过 \(dbg_map_skipped()) 页"
     }
 
     private func refreshThreads() {
