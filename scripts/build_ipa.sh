@@ -31,7 +31,12 @@ cp -R "$APP_PATH" "$PWD/build/Payload/"
 
 plutil -replace UIFileSharingEnabled -bool YES "$PWD/build/Payload/lara.app/Info.plist"
 
- param($m) $new 
+if command -v ldid >/dev/null 2>&1; then
+  ldid -SConfig/lara.entitlements "$PWD/build/Payload/lara.app/lara"
+else
+  echo "ldid missing, fallback to codesign"
+  codesign --force --sign - --entitlements Config/lara.entitlements "$PWD/build/Payload/lara.app/lara"
+fi
 (cd "$PWD/build" && /usr/bin/zip -qry lara.ipa Payload)
 
 echo
