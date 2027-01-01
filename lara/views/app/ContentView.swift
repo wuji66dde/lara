@@ -34,6 +34,8 @@ struct ContentView: View {
                 Section {
                     NavigationLink("调试器 (DBG)", destination: DebugView())
                     NavigationLink("D0 验证", destination: D0TestView())
+                    NavigationLink("反汇编", destination: DisasmView())
+                    NavigationLink("Lua 脚本", destination: LuaConsoleView())
                 }
             }
             .navigationTitle("lara")
