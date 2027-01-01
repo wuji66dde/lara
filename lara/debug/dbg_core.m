@@ -121,6 +121,47 @@ static void dbg_init_watchdog(void) {
 
 static _Atomic int g_map_skip = 0;
 static _Atomic int g_skip_submap = 0, g_skip_kobj = 0, g_skip_shared = 0, g_skip_other = 0;
+static _Atomic int g_kobj_reads = 0;
+
+int dbg_kobj_reads(void) { return (int)atomic_load(&g_kobj_reads); }
+
+static void dbg_reset_skip_counters(void) {
+    atomic_store(&g_map_skip, 0);
+    atomic_store(&g_skip_submap, 0); atomic_store(&g_skip_kobj, 0);
+    atomic_store(&g_skip_shared, 0); atomic_store(&g_skip_other, 0);
+}
+
+/* vme_kernel_object 直读（只读）：
+ *   obj  = vmunpackptr(vme_object_or_delta, base=VM_MIN_KERNEL_ADDRESS, bits=31, shift=6)
+ *   数据 = obj + (vme_offset << 12) + (addr - entry.start)
+ * 一次最多读到对象页尾（16K）；返回 >=1 字节数，-1 = 非 kernel_object 或失败。调用者须持锁。 */
+static int dbg_kobj_read_map_locked(uint64_t vmMap, uint64_t addr, uint8_t *out, uint32_t want) {
+    @try {
+        uint64_t ent = vmmapfindentry(vmMap, addr);
+        if (!ent) return -1;
+        struct vmmapentry e;
+        memset(&e, 0, sizeof(e));
+        ds_kreadbuf(ent, &e, sizeof(e));
+        if (!e.vme_kernel_object) return -1;
+        struct vmpackingparams pp;
+        memset(&pp, 0, sizeof(pp));
+        pp.vmpp_base = VM_MIN_KERNEL_ADDRESS;
+        pp.vmpp_bits = 31;      /* VM_PAGE_PACKED_PTR_BITS  */
+        pp.vmpp_shift = 6;      /* VM_PAGE_PACKED_PTR_SHIFT */
+        pp.vmpp_base_relative = VM_PACKING_IS_BASE_RELATIVE(&pp) ? 1 : 0;
+        uint64_t obj = vmunpackptr((uint64_t)e.vme_object_or_delta, &pp);
+        if (!ds_isvalid(obj)) return -1;
+        uint64_t objoffs = ((uint64_t)e.vme_offset) << 12;
+        uint64_t eoff = (addr - e.links.start) + objoffs;
+        uint32_t maxc = (uint32_t)(DBG_PAGE - (eoff & (DBG_PAGE - 1)));
+        if (want > maxc) want = maxc;
+        if (want == 0) return -1;
+        ds_kreadbuf(obj + eoff, out, want);
+        return (int)want;
+    } @catch (NSException *ex) {
+        return -1;
+    }
+}
 
 static struct vmshmem dbg_map_page_safe(uint64_t vmMap, uint64_t addr) {
     struct vmshmem s;
@@ -162,7 +203,7 @@ static int dbg_mem_read_locked(uint64_t addr, void *buf, uint32_t len) {
     int failed = 0;
 
     while (done < len) {
-        if (++pages > (int)(DBG_MAX_READ / DBG_PAGE) + 2) return -4;
+        if (++pages > 4096) return -4;
         uint64_t cur    = addr + done;
         uint64_t page   = cur & ~((uint64_t)DBG_PAGE - 1);
         uint32_t off    = (uint32_t)(cur & (DBG_PAGE - 1));
@@ -171,6 +212,13 @@ static int dbg_mem_read_locked(uint64_t addr, void *buf, uint32_t len) {
 
         struct vmshmem s = dbg_map_page_safe(g_ctx.vmMap, page);
         if (!s.used) {
+            /* 失败页：先试 vme_kernel_object 直读（只读），再退回填 0 */
+            int kn = dbg_kobj_read_map_locked(g_ctx.vmMap, cur, out + done, chunk);
+            if (kn > 0) {
+                atomic_fetch_add(&g_kobj_reads, 1);
+                done += (uint32_t)kn;
+                continue;
+            }
             memset(out + done, 0, chunk);   /* 不可映射页：填 0 并继续（部分读） */
             failed++;
             done += chunk;
@@ -485,21 +533,28 @@ static void dbg_scan_modules_locked(void) {
             } else {
                 struct vmshmem s2 = dbg_map_page_safe(g_rmap[i], page);
                 if (!s2.used) {
-                    @try {
-                        uint64_t ent = vmmapfindentry(g_rmap[i], rs);
-                        if (ent) {
-                            struct vmmapentry e; memset(&e, 0, sizeof(e));
-                            ds_kreadbuf(ent, &e, sizeof(e));
-                            if (e.is_sub_map) g_skip_submap++;
-                            else if (e.vme_kernel_object) g_skip_kobj++;
-                            else if (e.is_shared) g_skip_shared++;
-                            else g_skip_other++;
-                        } else g_skip_other++;
-                    } @catch (NSException *e2) { g_skip_other++; }
-                    continue;
+                    uint32_t km = 0;
+                    if (dbg_kobj_read_map_locked(g_rmap[i], rs, (uint8_t *)&km, 4) == 4) {
+                        magic = km;
+                        atomic_fetch_add(&g_kobj_reads, 1);
+                    } else {
+                        @try {
+                            uint64_t ent = vmmapfindentry(g_rmap[i], rs);
+                            if (ent) {
+                                struct vmmapentry e; memset(&e, 0, sizeof(e));
+                                ds_kreadbuf(ent, &e, sizeof(e));
+                                if (e.is_sub_map) g_skip_submap++;
+                                else if (e.vme_kernel_object) g_skip_kobj++;
+                                else if (e.is_shared) g_skip_shared++;
+                                else g_skip_other++;
+                            } else g_skip_other++;
+                        } @catch (NSException *e2) { g_skip_other++; }
+                        continue;
+                    }
+                } else {
+                    magic = *(volatile uint32_t *)(uintptr_t)(s2.localAddress + (rs - page));
+                    dbg_page_unmap(&s2);
                 }
-                magic = *(volatile uint32_t *)(uintptr_t)(s2.localAddress + (rs - page));
-                dbg_page_unmap(&s2);
             }
             if (magic == 0xfeedfacf || magic == 0xfeedface || magic == 0xcafebabe || magic == 0xbebafeca) {
                 g_mod_base[g_mod_count] = rs;
@@ -676,6 +731,7 @@ int dbg_search_start_ex(uint64_t start, uint64_t end, int type, int cmp,
     memcpy(vb, val, (size_t)sz);
     if (val2) memcpy(v2b, val2, (size_t)sz);
 
+    dbg_reset_skip_counters();
     g_search_busy = 1; g_search_cancel = 0; g_search_pct = 0;
 
     uint64_t *rss = (uint64_t *)malloc(sizeof(uint64_t) * DBG_MAX_REGIONS);
@@ -826,6 +882,7 @@ int dbg_search_bytes(uint64_t start, uint64_t end, const uint8_t *pat, const uin
     memcpy(pbuf, pat, (size_t)plen);
     for (int i = 0; i < plen; i++) mbuf[i] = (mask ? mask[i] : 0xFF);
 
+    dbg_reset_skip_counters();
     g_search_busy = 1; g_search_cancel = 0; g_search_pct = 0;
 
     uint64_t *rss = (uint64_t *)malloc(sizeof(uint64_t) * DBG_MAX_REGIONS);

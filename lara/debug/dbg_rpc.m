@@ -112,6 +112,11 @@ static NSDictionary *handleReq(NSDictionary *req) {
             res[@"search"] = @(dbg_search_count());
             res[@"bp"] = @(dbg_bp_count());
             res[@"modules"] = @(dbg_module_count()); res[@"skipped"] = @(dbg_map_skipped());
+            int sk_sub = 0, sk_kobj = 0, sk_shared = 0, sk_other = 0;
+            dbg_skip_stats(&sk_sub, &sk_kobj, &sk_shared, &sk_other);
+            res[@"skip_submap"] = @(sk_sub); res[@"skip_kobj"] = @(sk_kobj);
+            res[@"skip_shared"] = @(sk_shared); res[@"skip_other"] = @(sk_other);
+            res[@"kobj_reads"] = @(dbg_kobj_reads());
         } else if ([cmd isEqualToString:@"attach"]) {
             int r = dbg_attach_pid((pid_t)numOf(a[@"pid"]));
             res[@"attached"] = @(r == 0 ? 1 : 0);
