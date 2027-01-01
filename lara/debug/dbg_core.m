@@ -150,50 +150,56 @@ static int dbg_mem_write_locked(uint64_t addr, const void *buf, uint32_t len) {
 /* ---------- 附加 / 分离 ---------- */
 
 int dbg_attach_pid(pid_t pid) {
+    int rc = 0;
+    if (!ds_is_ready()) return -98;
     dbg_global_lock();
-
     memset(&g_ctx, 0, sizeof(g_ctx));
     g_thread_count = 0;
     g_rcount = 0;
-
-    if (pid <= 0) { dbg_global_unlock(); return -10; }
-
-    uint64_t proc = procbypid(pid);
-    if (!proc) { dbg_global_unlock(); return -11; }
-    uint64_t task = taskbyproc(proc);
-    if (!task) { dbg_global_unlock(); return -12; }
-    uint64_t vmMap = task_get_vm_map(task);
-    if (!vmMap) { dbg_global_unlock(); return -13; }
-
-    g_ctx.valid = 1;
-    g_ctx.pid   = pid;
-    g_ctx.proc  = proc;
-    g_ctx.task  = task;
-    g_ctx.vmMap = vmMap;
-
-    /* 线程快照 */
-    uint64_t cur = ds_kread64(task + off_task_threads_next);
-    while (cur && g_thread_count < DBG_MAX_THREADS) {
-        g_threads[g_thread_count++] = cur;
-        cur = ds_kread64(cur + off_thread_task_threads_next);
+    if (pid <= 0) rc = -10;
+    else {
+        @try {
+            uint64_t proc = procbypid(pid);
+            if (!proc) rc = -11;
+            else {
+                uint64_t task = taskbyproc(proc);
+                if (!task || ((task & 0xffff000000000000ULL) != 0xffff000000000000ULL)) rc = -12;
+                else {
+                    uint64_t vmMap = task_get_vm_map(task);
+                    if (!vmMap || ((vmMap & 0xffff000000000000ULL) != 0xffff000000000000ULL)) rc = -13;
+                    else {
+                        g_ctx.valid = 1; g_ctx.pid = pid; g_ctx.proc = proc; g_ctx.task = task; g_ctx.vmMap = vmMap;
+                        uint64_t cur = ds_kread64(task + off_task_threads_next);
+                        int guard = 0;
+                        while (cur && ((cur & 0xffff000000000000ULL) == 0xffff000000000000ULL) && g_thread_count < DBG_MAX_THREADS && guard++ < 1024) {
+                            g_threads[g_thread_count++] = cur;
+                            cur = ds_kread64(cur + off_thread_task_threads_next);
+                        }
+                        vmmapiterateentries(vmMap, ^(uint64_t start, uint64_t end, uint64_t entry, BOOL *stop) {
+                            if (g_rcount >= DBG_MAX_REGIONS) { *stop = YES; return; }
+                            if (start == 0 || start >= 0xffffff8000000000ULL) return;
+                            if (end <= start) return;
+                            g_rstart[g_rcount] = start;
+                            g_rend[g_rcount]   = end;
+                            g_rcount++;
+                        });
+                        dbg_scan_modules_locked();
+                        g_sres_count = 0;
+                    }
+                }
+            }
+        } @catch (NSException *e) {
+            fprintf(stderr, "[DBG] attach exception: %s\n", e.reason ? e.reason.UTF8String : "?");
+            memset(&g_ctx, 0, sizeof(g_ctx));
+            g_thread_count = 0; g_rcount = 0; g_mod_count = 0;
+            rc = -99;
+        }
     }
-
-    /* 区间快照（只记用户态） */
-    vmmapiterateentries(vmMap, ^(uint64_t start, uint64_t end, uint64_t entry, BOOL *stop) {
-        if (g_rcount >= DBG_MAX_REGIONS) { *stop = YES; return; }
-        if (start == 0 || start >= 0xffffff8000000000ULL) return;
-        if (end <= start) return;
-        g_rstart[g_rcount] = start;
-        g_rend[g_rcount]   = end;
-        g_rcount++;
-    });
-
-    dbg_scan_modules_locked();
-    g_sres_count = 0;
-
     dbg_global_unlock();
-    return 0;
+    return rc;
 }
+
+void dbg_detach(void) {
 
 void dbg_detach(void) {
     dbg_global_lock();
@@ -210,18 +216,24 @@ int dbg_is_attached(void) { return g_ctx.valid; }
 pid_t dbg_attached_pid(void) { return g_ctx.valid ? g_ctx.pid : -1; }
 
 int dbg_thread_list(void) {
+    int n = 0;
     dbg_global_lock();
-    if (!g_ctx.valid) { dbg_global_unlock(); return 0; }
-    g_thread_count = 0;
-    uint64_t cur = ds_kread64(g_ctx.task + off_task_threads_next);
-    while (cur && g_thread_count < DBG_MAX_THREADS) {
-        g_threads[g_thread_count++] = cur;
-        cur = ds_kread64(cur + off_thread_task_threads_next);
+    if (g_ctx.valid) {
+        @try {
+            g_thread_count = 0;
+            uint64_t cur = ds_kread64(g_ctx.task + off_task_threads_next);
+            int guard = 0;
+            while (cur && ((cur & 0xffff000000000000ULL) == 0xffff000000000000ULL) && g_thread_count < DBG_MAX_THREADS && guard++ < 1024) {
+                g_threads[g_thread_count++] = cur;
+                cur = ds_kread64(cur + off_thread_task_threads_next);
+            }
+        } @catch (NSException *e) { g_thread_count = 0; }
+        n = g_thread_count;
     }
-    int n = g_thread_count;
     dbg_global_unlock();
     return n;
 }
+
 int dbg_thread_count(void) { return g_thread_count; }
 uint64_t dbg_thread_at(int idx) {
     if (idx < 0 || idx >= g_thread_count) return 0;
