@@ -164,9 +164,17 @@ static int dbg_kobj_read_map_locked(uint64_t vmMap, uint64_t addr, uint8_t *out,
     }
 }
 
+static int dbg_in_regions(uint64_t a) {
+    for (int i = 0; i < g_rcount; i++) if (a >= g_rstart[i] && a < g_rend[i]) return 1;
+    return 0;
+}
+
 static struct vmshmem dbg_map_page_safe(uint64_t vmMap, uint64_t addr) {
     struct vmshmem s;
     memset(&s, 0, sizeof(s));
+    /* 安全闸：只对 attach 时快照区间内的地址做 vmmapremotepage。
+       垃圾/越界地址直接跳过，避免对 submap/kernel_object/无效 entry 调 vmmapremotepage 伤到目标 vm_map。 */
+    if (vmMap == g_ctx.vmMap && !dbg_in_regions(addr)) { atomic_fetch_add(&g_map_skip, 1); return s; }
     @try { s = vmmapremotepage(vmMap, addr); }
     @catch (NSException *e) { s.used = 0; s.localAddress = 0; s.port = 0; g_map_skip++; }
     return s;
