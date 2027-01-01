@@ -22,6 +22,7 @@
 #include "utils.h"
 #include "vm.h"
 #include "dbg_core.h"
+#include "dbg_reader.h"
 
 extern kern_return_t mach_vm_deallocate(task_t task, mach_vm_address_t addr, mach_vm_size_t size);
 
@@ -186,7 +187,7 @@ static struct vmshmem dbg_map_page_safe(uint64_t vmMap, uint64_t addr) {
             struct vmmapentry e;
             memset(&e, 0, sizeof(e));
             ds_kreadbuf(g_rentry[ri], &e, sizeof(e));
-            if (e.is_sub_map || e.vme_kernel_object) { atomic_fetch_add(&g_map_skip, 1); return s; }
+            if (e.is_sub_map || e.vme_kernel_object || e.is_shared) { atomic_fetch_add(&g_map_skip, 1); return s; }
         } @catch (NSException *ex) { atomic_fetch_add(&g_map_skip, 1); return s; }
     }
     @try { s = vmmapremotepage(vmMap, addr); }
@@ -1171,3 +1172,82 @@ int dbg_watch_start(int interval_ms) {
 }
 void dbg_watch_stop(void) { atomic_store(&g_watch_run, 0); }
 int dbg_watch_running(void) { return atomic_load(&g_watch_run); }
+/* ---------- 命令局部页缓存读器（v35） ---------- */
+static int dbg_fetch_page_into(uint64_t vmMap, uint64_t page, void *out) {
+    int ri = -1;
+    if (vmMap == g_ctx.vmMap) {
+        ri = dbg_region_idx(page);
+        if (ri < 0) { atomic_fetch_add(&g_map_skip, 1); return -3; }
+    }
+    if (ri >= 0 && g_rentry[ri]) {
+        @try {
+            struct vmmapentry e;
+            memset(&e, 0, sizeof(e));
+            ds_kreadbuf(g_rentry[ri], &e, sizeof(e));
+            if (e.is_sub_map || e.vme_kernel_object || e.is_shared) { atomic_fetch_add(&g_map_skip, 1); return -3; }
+        } @catch (NSException *ex) { atomic_fetch_add(&g_map_skip, 1); return -3; }
+    }
+    dbg_global_lock();
+    struct vmshmem s = dbg_map_page_safe(vmMap, page);
+    if (!s.used) { dbg_global_unlock(); return -3; }
+    memcpy(out, (const void *)(uintptr_t)s.localAddress, DBG_PAGE);
+    dbg_page_unmap(&s);
+    dbg_global_unlock();
+    return 0;
+}
+
+int dbg_reader_init(dbg_reader_t *r, uint64_t vmMap, int max_pages) {
+    if (!r) return -1;
+    memset(r, 0, sizeof(*r));
+    r->vmMap = vmMap ? vmMap : g_ctx.vmMap;
+    if (max_pages <= 0 || max_pages > DBG_RD_MAXP) max_pages = DBG_RD_MAXP;
+    r->max_pages = max_pages;
+    r->max_reads = 4096;
+    return 0;
+}
+
+int dbg_reader_read(dbg_reader_t *r, uint64_t addr, void *dst, uint32_t len) {
+    if (!r || !dst) return -1;
+    if (len > 65536u) return -2;
+    uint8_t *out = (uint8_t *)dst;
+    uint32_t done = 0;
+    while (done < len) {
+        if (++r->reads > r->max_reads) return -6;
+        uint64_t cur = addr + done;
+        uint64_t page = cur & ~((uint64_t)DBG_PAGE - 1);
+        uint32_t off = (uint32_t)(cur & (DBG_PAGE - 1));
+        uint32_t chunk = DBG_PAGE - off;
+        if (chunk > len - done) chunk = len - done;
+        int idx = -1;
+        for (int i = 0; i < r->n; i++) if (r->pg[i] == page) { idx = i; break; }
+        if (idx < 0) {
+            if (r->n >= r->max_pages) return -7;
+            if (!r->buf[r->n]) {
+                r->buf[r->n] = (uint8_t *)malloc(DBG_PAGE);
+                if (!r->buf[r->n]) return -9;
+            }
+            idx = r->n;
+            r->pg[idx] = page;
+            r->st[idx] = 0;
+            r->n++;
+        }
+        if (r->st[idx] == 0) {
+            int fr = dbg_fetch_page_into(r->vmMap, page, r->buf[idx]);
+            r->st[idx] = (fr == 0) ? 1 : 2;
+            if (fr == 0) r->mapped++; else r->skipped++;
+        }
+        if (r->st[idx] != 1) return -3;
+        memcpy(out + done, r->buf[idx] + off, chunk);
+        done += chunk;
+    }
+    return 0;
+}
+
+void dbg_reader_free(dbg_reader_t *r) {
+    if (!r) return;
+    for (int i = 0; i < r->n && i < DBG_RD_MAXP; i++) {
+        if (r->buf[i]) free(r->buf[i]);
+        r->buf[i] = NULL;
+    }
+    r->n = 0;
+}
