@@ -50,6 +50,22 @@ int      dbg_bp_count(void);
 int      dbg_bp_get(int idx, uint64_t *addr, uint32_t *orig, int *enabled, int *hits);
 void     dbg_bp_clear(void);
 
+/* 模块（按 vm_map 区间扫 Mach-O magic 识别，最多 256） */
+int      dbg_module_count(void);
+int      dbg_module_at(int idx, uint64_t *base, uint64_t *size);
+
+/* 内存搜索（GG 风格：首次搜索 + 再次筛选）
+ * type: 0=i8 1=i16 2=i32 3=i64 4=f32 5=f64
+ * val : 指向对应大小的值（小端）
+ * 返回：>=0 结果数；<0 错误
+ */
+#define DBG_SEARCH_MAX 4096
+int      dbg_search_start(uint64_t start, uint64_t end, int type, const void *val, int vlen);
+int      dbg_search_next(int type, const void *val, int vlen);
+int      dbg_search_count(void);
+int      dbg_search_get(int idx, uint64_t *addr);
+void     dbg_search_reset(void);
+
 #ifdef __cplusplus
 }
 #endif

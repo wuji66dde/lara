@@ -56,6 +56,14 @@ static int      g_rcount = 0;
 static dbg_bp_t g_bps[DBG_MAX_BP];
 
 static void dbg_bp_clear_locked(void);
+static void dbg_scan_modules_locked(void);
+
+static uint64_t g_sres[DBG_SEARCH_MAX];
+static int      g_sres_count = 0;
+
+static uint64_t g_mod_base[256];
+static uint64_t g_mod_size[256];
+static int      g_mod_count = 0;
 
 void dbg_global_lock(void)   { pthread_mutex_lock(&g_lock); }
 void dbg_global_unlock(void) { pthread_mutex_unlock(&g_lock); }
@@ -175,6 +183,9 @@ int dbg_attach_pid(pid_t pid) {
         g_rcount++;
     });
 
+    dbg_scan_modules_locked();
+    g_sres_count = 0;
+
     dbg_global_unlock();
     return 0;
 }
@@ -185,6 +196,8 @@ void dbg_detach(void) {
     memset(&g_ctx, 0, sizeof(g_ctx));
     g_thread_count = 0;
     g_rcount = 0;
+    g_mod_count = 0;
+    g_sres_count = 0;
     dbg_global_unlock();
 }
 
@@ -315,3 +328,114 @@ void dbg_bp_clear(void) {
     dbg_bp_clear_locked();
     dbg_global_unlock();
 }
+
+/* ---------- 模块（按区间扫 Mach-O magic） ---------- */
+
+static void dbg_scan_modules_locked(void) {
+    g_mod_count = 0;
+    for (int i = 0; i < g_rcount && g_mod_count < 256; i++) {
+        uint64_t rs = g_rstart[i], re = g_rend[i];
+        if (re - rs < 0x1000) continue;
+        uint64_t page = rs & ~((uint64_t)DBG_PAGE - 1);
+        struct vmshmem s = vmmapremotepage(g_ctx.vmMap, page);
+        if (!s.used) continue;
+        uint32_t magic = *(volatile uint32_t *)(uintptr_t)(s.localAddress + (rs - page));
+        dbg_page_unmap(&s);
+        if (magic == 0xfeedfacf || magic == 0xfeedface || magic == 0xcafebabe || magic == 0xbebafeca) {
+            g_mod_base[g_mod_count] = rs;
+            g_mod_size[g_mod_count] = re - rs;
+            g_mod_count++;
+        }
+    }
+}
+
+int dbg_module_count(void) { return g_mod_count; }
+
+int dbg_module_at(int idx, uint64_t *base, uint64_t *size) {
+    if (idx < 0 || idx >= g_mod_count) return -1;
+    if (base) *base = g_mod_base[idx];
+    if (size) *size = g_mod_size[idx];
+    return 0;
+}
+
+/* ---------- 内存搜索（首次 + 再次筛选） ---------- */
+
+static int dbg_val_size(int type) {
+    switch (type) {
+        case 0: return 1;   /* i8  */
+        case 1: return 2;   /* i16 */
+        case 2: return 4;   /* i32 */
+        case 3: return 8;   /* i64 */
+        case 4: return 4;   /* f32 */
+        case 5: return 8;   /* f64 */
+        default: return 0;
+    }
+}
+
+int dbg_search_start(uint64_t start, uint64_t end, int type, const void *val, int vlen) {
+    dbg_global_lock();
+    if (!g_ctx.valid) { dbg_global_unlock(); return -1; }
+    int sz = dbg_val_size(type);
+    if (!sz || !val || vlen != sz) { dbg_global_unlock(); return -2; }
+
+    g_sres_count = 0;
+    for (int ri = 0; ri < g_rcount && g_sres_count < DBG_SEARCH_MAX; ri++) {
+        uint64_t rs = g_rstart[ri], re = g_rend[ri];
+        if (re <= start || rs >= end) continue;
+        if (rs < start) rs = start;
+        if (re > end)   re = end;
+
+        uint64_t page = rs & ~((uint64_t)DBG_PAGE - 1);
+        while (page < re && g_sres_count < DBG_SEARCH_MAX) {
+            struct vmshmem s = vmmapremotepage(g_ctx.vmMap, page);
+            if (s.used) {
+                uint64_t ps = (rs > page) ? rs : page;
+                uint64_t pe = (re < page + DBG_PAGE) ? re : page + DBG_PAGE;
+                int off0 = (int)(ps - page);
+                int offe = (int)(pe - page);
+                const uint8_t *base = (const uint8_t *)(uintptr_t)s.localAddress;
+                for (int o = off0; o + sz <= offe; o++) {
+                    if (memcmp(base + o, val, (size_t)sz) == 0) {
+                        g_sres[g_sres_count++] = page + (uint64_t)o;
+                        if (g_sres_count >= DBG_SEARCH_MAX) break;
+                    }
+                }
+                dbg_page_unmap(&s);
+            }
+            page += DBG_PAGE;
+        }
+    }
+
+    int n = g_sres_count;
+    dbg_global_unlock();
+    return n;
+}
+
+int dbg_search_next(int type, const void *val, int vlen) {
+    dbg_global_lock();
+    if (!g_ctx.valid) { dbg_global_unlock(); return -1; }
+    int sz = dbg_val_size(type);
+    if (!sz || !val || vlen != sz) { dbg_global_unlock(); return -2; }
+
+    int n = 0;
+    uint8_t buf[8];
+    for (int i = 0; i < g_sres_count; i++) {
+        if (dbg_mem_read_locked(g_sres[i], buf, (uint32_t)sz) == 0 &&
+            memcmp(buf, val, (size_t)sz) == 0) {
+            g_sres[n++] = g_sres[i];
+        }
+    }
+    g_sres_count = n;
+    dbg_global_unlock();
+    return n;
+}
+
+int dbg_search_count(void) { return g_sres_count; }
+
+int dbg_search_get(int idx, uint64_t *addr) {
+    if (idx < 0 || idx >= g_sres_count) return -1;
+    if (addr) *addr = g_sres[idx];
+    return 0;
+}
+
+void dbg_search_reset(void) { g_sres_count = 0; }

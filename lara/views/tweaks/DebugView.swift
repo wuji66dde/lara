@@ -23,6 +23,14 @@ struct DebugView: View {
     @State private var bpAddr: String = ""
     @State private var bpList: [String] = []
 
+    @State private var searchType: Int = 2
+    @State private var searchValue: String = ""
+    @State private var searchStart: String = ""
+    @State private var searchEnd: String = ""
+    @State private var searchResults: [String] = []
+    @State private var searchInfo: String = ""
+    @State private var modules: [String] = []
+
     var body: some View {
         Form {
             Section(header: Text("附加进程")) {
@@ -91,6 +99,40 @@ struct DebugView: View {
                 .disabled(dbg_is_attached() == 0)
             }
 
+            Section(header: Text("搜索内存（GG 风格）")) {
+                Picker("类型", selection: $searchType) {
+                    Text("i8").tag(0)
+                    Text("i16").tag(1)
+                    Text("i32").tag(2)
+                    Text("i64").tag(3)
+                    Text("f32").tag(4)
+                    Text("f64").tag(5)
+                }
+                .pickerStyle(.segmented)
+                TextField("数值", text: $searchValue)
+                TextField("起始地址 hex（空=全部）", text: $searchStart)
+                    .autocapitalization(.none)
+                TextField("结束地址 hex（空=全部）", text: $searchEnd)
+                    .autocapitalization(.none)
+                HStack {
+                    Button("首次搜索") { doSearch() }
+                    Button("再次筛选") { doSearchNext() }
+                }
+                .disabled(dbg_is_attached() == 0)
+                Text(searchInfo).font(.footnote).foregroundColor(.secondary)
+                ForEach(searchResults, id: \.self) { line in
+                    Text(line).font(.system(.footnote, design: .monospaced))
+                }
+            }
+
+            Section(header: Text("模块（Mach-O） \(modules.count)")) {
+                Button("刷新模块") { refreshModules() }
+                    .disabled(dbg_is_attached() == 0)
+                ForEach(modules, id: \.self) { line in
+                    Text(line).font(.system(.footnote, design: .monospaced))
+                }
+            }
+
             Section(header: Text("内存区间（\(regions.count)）")) {
                 Toggle("显示区间", isOn: $showRegions)
                 if showRegions {
@@ -138,6 +180,7 @@ struct DebugView: View {
         refreshThreads()
         refreshRegions()
         refreshBps()
+        refreshModules()
     }
 
     private func refreshThreads() {
@@ -225,5 +268,90 @@ struct DebugView: View {
         guard let addr = parseHex(bpAddr) else { bpAddr = "地址无效"; return }
         let r = dbg_bp_add(addr)
         if r >= 0 { refreshBps() } else { bpAddr = "添加失败 错误码 \(r)" }
+    }
+
+    private func refreshModules() {
+        let n = Int(dbg_module_count())
+        var out: [String] = []
+        for i in 0..<min(n, 60) {
+            var b: UInt64 = 0, s: UInt64 = 0
+            _ = dbg_module_at(Int32(i), &b, &s)
+            out.append(String(format: "%02d  %#llx  (%llu KB)", i, b, s / 1024))
+        }
+        modules = out
+    }
+
+    private func makeSearchValue() -> (bytes: [UInt8], size: Int)? {
+        let s = searchValue.trimmingCharacters(in: .whitespaces)
+        switch searchType {
+        case 0:
+            guard let v = Int8(s) else { return nil }
+            return ([UInt8(bitPattern: v)], 1)
+        case 1:
+            guard let v = Int16(s) else { return nil }
+            var le = v.littleEndian
+            return (withUnsafeBytes(of: &le) { Array($0) }, 2)
+        case 2:
+            guard let v = Int32(s) else { return nil }
+            var le = v.littleEndian
+            return (withUnsafeBytes(of: &le) { Array($0) }, 4)
+        case 3:
+            guard let v = Int64(s) else { return nil }
+            var le = v.littleEndian
+            return (withUnsafeBytes(of: &le) { Array($0) }, 8)
+        case 4:
+            guard let v = Float(s) else { return nil }
+            var le = v.bitPattern.littleEndian
+            return (withUnsafeBytes(of: &le) { Array($0) }, 4)
+        case 5:
+            guard let v = Double(s) else { return nil }
+            var le = v.bitPattern.littleEndian
+            return (withUnsafeBytes(of: &le) { Array($0) }, 8)
+        default:
+            return nil
+        }
+    }
+
+    private func doSearch() {
+        guard let (bytes, sz) = makeSearchValue() else { searchInfo = "数值无效"; return }
+        let start = parseHex(searchStart) ?? 0
+        let end = parseHex(searchEnd) ?? UInt64.max
+        searchInfo = "搜索中…"
+        DispatchQueue.global().async {
+            let r = bytes.withUnsafeBytes { p in
+                dbg_search_start(start, end, Int32(searchType), p.baseAddress, Int32(sz))
+            }
+            let n = Int(max(r, 0))
+            var out: [String] = []
+            for i in 0..<min(n, 50) {
+                var a: UInt64 = 0
+                _ = dbg_search_get(Int32(i), &a)
+                out.append(String(format: "%#llx", a))
+            }
+            DispatchQueue.main.async {
+                self.searchResults = out
+                self.searchInfo = r < 0 ? "搜索失败 错误码 \(r)" : "结果 \(n) 条（最多显示 50）"
+            }
+        }
+    }
+
+    private func doSearchNext() {
+        guard let (bytes, sz) = makeSearchValue() else { searchInfo = "数值无效"; return }
+        DispatchQueue.global().async {
+            let r = bytes.withUnsafeBytes { p in
+                dbg_search_next(Int32(searchType), p.baseAddress, Int32(sz))
+            }
+            let n = Int(max(r, 0))
+            var out: [String] = []
+            for i in 0..<min(n, 50) {
+                var a: UInt64 = 0
+                _ = dbg_search_get(Int32(i), &a)
+                out.append(String(format: "%#llx", a))
+            }
+            DispatchQueue.main.async {
+                self.searchResults = out
+                self.searchInfo = r < 0 ? "筛选失败 错误码 \(r)" : "结果 \(n) 条"
+            }
+        }
     }
 }
