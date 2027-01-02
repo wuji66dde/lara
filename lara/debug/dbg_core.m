@@ -187,10 +187,10 @@ static struct vmshmem dbg_map_page_safe(uint64_t vmMap, uint64_t addr) {
             struct vmmapentry e;
             memset(&e, 0, sizeof(e));
             ds_kreadbuf(g_rentry[ri], &e, sizeof(e));
-            if (e.is_sub_map || e.vme_kernel_object) { atomic_fetch_add(&g_map_skip, 1); return s; }
+            if (e.vme_kernel_object) { atomic_fetch_add(&g_map_skip, 1); return s; }
         } @catch (NSException *ex) { atomic_fetch_add(&g_map_skip, 1); return s; }
     }
-    @try { s = vmmapremotepage(vmMap, addr); }
+    @try { s = vmmapremotepage((ri >= 0 && g_rmap[ri]) ? g_rmap[ri] : vmMap, addr); }   /* 用该区间自己的 map 句柄（submap 展开区 → 子 map） */
     @catch (NSException *e) { s.used = 0; s.localAddress = 0; s.port = 0; g_map_skip++; }
     return s;
 }
@@ -1184,7 +1184,7 @@ static int dbg_fetch_page_into(uint64_t vmMap, uint64_t page, void *out) {
             struct vmmapentry e;
             memset(&e, 0, sizeof(e));
             ds_kreadbuf(g_rentry[ri], &e, sizeof(e));
-            if (e.is_sub_map || e.vme_kernel_object) { atomic_fetch_add(&g_map_skip, 1); return -3; }
+            if (e.vme_kernel_object) { atomic_fetch_add(&g_map_skip, 1); return -3; }
         } @catch (NSException *ex) { atomic_fetch_add(&g_map_skip, 1); return -3; }
     }
     dbg_global_lock();
