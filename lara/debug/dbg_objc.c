@@ -139,15 +139,23 @@ static void dump_props(W *w, uint64_t pl);
 static void dump_ivars(W *w, uint64_t ivl);
 static void dump_methods(W *w, uint64_t ml, char sign);
 
-/* 判断 addr 处是否像一个可读名字串（非空、至少 2 个正常字符） */
+/* 判断 addr 处是否像一个可读名字串（v48 严格版）：
+ * 到 NUL 为止 <=24 字节、长度 >=2、首字符 [A-Za-z_$.+-]、全部 0x20..0x7E 且不含 '?'。
+ * 太松会把垃圾串误判为名字 → resolve_ro 提前返回错误 ro → 类名乱码。 */
 static int plausible_str(W *w, uint64_t addr) {
     if (addr < 0x10000) return 0;
     char tmp[24];
-    rdstr(w->rd, w->ctx, addr, tmp, (int)sizeof(tmp));
-    if (!tmp[0]) return 0;
-    int good = 0;
-    for (char *q = tmp; *q; q++) if (*q != '?') good++;
-    return good >= 2;
+    int n = rdstr(w->rd, w->ctx, addr, tmp, (int)sizeof(tmp));
+    if (n < 2) return 0;
+    unsigned char c0 = (unsigned char)tmp[0];
+    int ok0 = (c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_' || c0 == '$' ||
+              c0 == '.' || c0 == '-' || c0 == '+';
+    if (!ok0) return 0;
+    for (int i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)tmp[i];
+        if (c < 0x20 || c > 0x7E || c == '?') return 0;
+    }
+    return 1;
 }
 
 /* bits 可能是 class_ro_t 直指，也可能是 class_rw_t（ro 在其 +8）：按名字可读性自适应 */
