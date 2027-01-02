@@ -141,11 +141,21 @@ static void dbg_reset_skip_counters(void) {
 static int dbg_kobj_read_map_locked(uint64_t vmMap, uint64_t addr, uint8_t *out, uint32_t want) {
     @try {
         uint64_t ent = vmmapfindentry(vmMap, addr);
-        if (!ent) return -1;
         struct vmmapentry e;
         memset(&e, 0, sizeof(e));
-        ds_kreadbuf(ent, &e, sizeof(e));
-        if (!e.vme_kernel_object) return -1;
+        int d = 0;
+        for (; d < 4; d++) {   /* submap 逐层下钻到 leaf entry */
+            if (!ent) return -1;
+            memset(&e, 0, sizeof(e));
+            ds_kreadbuf(ent, &e, sizeof(e));
+            if (!e.is_sub_map) break;
+            uint64_t sub = (uint64_t)e.vme_submap;
+            if (!sub) return -1;
+            ent = vmmapfindentry(sub, addr);
+        }
+        if (d >= 4 || !ent || e.is_sub_map) return -1;
+        /* v42：不再限 kernel_object —— 普通 entry / 共享缓存 entry 同样按
+           obj=vmunpackptr(vme_object_or_delta), addr=obj+(vme_offset<<12)+(addr-entry.start) 内核直读（只读） */
         struct vmpackingparams pp;
         memset(&pp, 0, sizeof(pp));
         pp.vmpp_base = VM_MIN_KERNEL_ADDRESS;
