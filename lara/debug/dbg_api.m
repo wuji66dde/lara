@@ -180,6 +180,15 @@ NSDictionary *dbg_api_handle(NSDictionary *req) {
             res[@"err"] = @(dbg_watch_start(ms));
         } else if ([cmd isEqualToString:@"watch_stop"]) {
             dbg_watch_stop(); res[@"ok"] = @1;
+        } else if ([cmd isEqualToString:@"diag_read"]) {
+            char *txt = (char *)malloc(4096);
+            if (!txt) { res[@"err"] = @(-9); }
+            else {
+                int rr = dbg_diag_read(numOf(a[@"addr"]), txt, 4096);
+                res[@"err"] = @(rr);
+                res[@"text"] = [NSString stringWithUTF8String:txt] ?: @"";
+                free(txt);
+            }
         } else if ([cmd isEqualToString:@"attach"]) {
             int r = dbg_attach_pid((pid_t)numOf(a[@"pid"]));
             res[@"attached"] = @(r == 0 ? 1 : 0);
