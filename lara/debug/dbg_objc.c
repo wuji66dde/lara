@@ -216,16 +216,18 @@ static void dump_methods(W *w, uint64_t ml, char sign) {
             int32_t io = r32s(rd, ctx, e + 8);
             namep = (uint64_t)((int64_t)e + no);
             {
-                /* namep 可能是 selref 槽（槽里是 8 字节 SEL 指针）：若二次解引用指向可读串就用它，否则按直指字符串 */
-                uint64_t sel = DBG_STRIP_PAC(r64(rd, ctx, namep));
-                if (sel >= 0x10000 && plausible_str(w, sel)) namep = sel;
-                else if (!plausible_str(w, namep)) {
-                    char probe[4];
-                    rdstr(rd, ctx, namep, probe, (int)sizeof(probe));
-                    if (!probe[0] || probe[0] == '?') {
-                        if (sel >= 0x10000) namep = sel;
+                /* name 候选链：直读串 → selref(SEL 指针 @namep) → 相对指针(namep+(int32)r32(namep)) */
+                uint64_t cand = namep;
+                if (!plausible_str(w, cand)) {
+                    uint64_t sel = DBG_STRIP_PAC(r64(rd, ctx, namep));
+                    if (sel >= 0x10000 && plausible_str(w, sel)) cand = sel;
+                    else {
+                        int32_t rel = r32s(rd, ctx, namep);
+                        uint64_t rp = namep + (uint64_t)(int64_t)rel;
+                        if (rp >= 0x10000 && plausible_str(w, rp)) cand = rp;
                     }
                 }
+                namep = cand;
             }
             rdstr(rd, ctx, (uint64_t)((int64_t)(e + 4) + to), types, (int)sizeof(types));
             imp = (uint64_t)((int64_t)(e + 8) + io);
