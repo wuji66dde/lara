@@ -189,6 +189,19 @@ NSDictionary *dbg_api_handle(NSDictionary *req) {
                 res[@"text"] = [NSString stringWithUTF8String:txt] ?: @"";
                 free(txt);
             }
+        } else if ([cmd isEqualToString:@"kread"]) {
+            uint64_t ka = numOf(a[@"addr"]);
+            uint32_t klen = a[@"len"] ? [a[@"len"] unsignedIntValue] : 64;
+            if (klen > 4096) klen = 4096;
+            uint8_t *kb = (uint8_t *)malloc(klen ? klen : 1);
+            int krr = dbg_kread_dbg(ka, kb, klen);
+            res[@"err"] = @(krr);
+            if (krr == 0) {
+                NSMutableString *hx = [NSMutableString stringWithCapacity:klen * 2];
+                for (uint32_t i = 0; i < klen; i++) [hx appendFormat:@"%02x", kb[i]];
+                res[@"hex"] = hx;
+            }
+            free(kb);
         } else if ([cmd isEqualToString:@"attach"]) {
             int r = dbg_attach_pid((pid_t)numOf(a[@"pid"]));
             res[@"attached"] = @(r == 0 ? 1 : 0);

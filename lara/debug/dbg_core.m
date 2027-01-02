@@ -1328,3 +1328,15 @@ int dbg_diag_read(uint64_t addr, char *out, size_t outsz) {
     dbg_global_unlock();
     return 0;
 }
+
+
+/* v50：只读内核地址诊断读（ds_kreadbuf，ds_isvalid 先挡，@try 兜底） */
+int dbg_kread_dbg(uint64_t addr, uint8_t *buf, uint32_t len) {
+    if (!buf || len == 0 || len > 4096) return -1;
+    if (!ds_isvalid(addr)) return -2;
+    dbg_global_lock();
+    @try { ds_kreadbuf(addr, buf, len); }
+    @catch (NSException *ex) { dbg_global_unlock(); return -3; }
+    dbg_global_unlock();
+    return 0;
+}

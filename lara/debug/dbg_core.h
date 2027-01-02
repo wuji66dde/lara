@@ -11,7 +11,7 @@
 #ifndef dbg_core_h
 #define dbg_core_h
 
-#define DBG_VERSION "v49"
+#define DBG_VERSION "v50"
 
 #include <stdint.h>
 #include <stddef.h>
@@ -22,6 +22,7 @@ extern "C" {
 #endif
 
 int dbg_diag_read(uint64_t addr, char *out, size_t outsz);
+int dbg_kread_dbg(uint64_t addr, uint8_t *buf, uint32_t len);
 
 /* 全局串行锁（所有页映射/读写/断点 操作必须持有） */
 void dbg_global_lock(void);
