@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <signal.h>
 
 #include "dbg_core.h"
 #include "dbg_rpc.h"
@@ -87,6 +88,7 @@ static void *acceptLoop(void *arg) {
         pthread_attr_t attr;
         pthread_attr_init(&attr);
         pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        { int one = 1; setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)); }   /* v52: 客户端超时断开后 send 不能触发 SIGPIPE（否则 LARA 被杀） */
         if (pthread_create(&th, &attr, connThread, (void *)(intptr_t)c) != 0) {
             close(c);
         }
@@ -97,6 +99,7 @@ static void *acceptLoop(void *arg) {
 
 int dbg_rpc_start(int port) {
     if (g_run) return 0;
+    signal(SIGPIPE, SIG_IGN);   /* v52: 双保险 */
     if (port <= 0) port = 7777;
     int s = socket(AF_INET, SOCK_STREAM, 0);
     if (s < 0) return -1;
