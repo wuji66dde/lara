@@ -26,6 +26,16 @@
 
 extern kern_return_t mach_vm_deallocate(task_t task, mach_vm_address_t addr, mach_vm_size_t size);
 
+/* v46：dyld shared cache 在所有进程（包括 LARA 自己）映射于同一虚拟地址 → 直接本进程别名读 */
+extern const void *_dyld_get_shared_cache_range(size_t *len);
+static uintptr_t g_sc_base = 0;
+static size_t    g_sc_len = 0;
+__attribute__((constructor)) static void dbg_init_sc(void) {
+    size_t l = 0;
+    const void *b = _dyld_get_shared_cache_range(&l);
+    if (b && l) { g_sc_base = (uintptr_t)b; g_sc_len = l; }
+}
+
 #define DBG_PAGE        0x4000u
 #define DBG_MAX_READ    (1024u * 1024u)
 #define DBG_MAX_THREADS 256
@@ -244,6 +254,12 @@ static int dbg_mem_read_locked(uint64_t addr, void *buf, uint32_t len) {
 
         struct vmshmem s = dbg_map_page_safe(g_ctx.vmMap, page);
         if (!s.used) {
+            /* v46：共享缓存页 → 本进程别名直读（同一虚拟地址、只读、字节相同） */
+            if (g_sc_len && cur >= g_sc_base && (cur - g_sc_base) + chunk <= g_sc_len) {
+                memcpy(out + done, (const void *)(uintptr_t)cur, chunk);
+                done += chunk;
+                continue;
+            }
             /* 失败页：先试 vme_kernel_object 直读（只读），再退回填 0 */
             int kn = dbg_kobj_read_map_locked(g_ctx.vmMap, cur, out + done, chunk);
             if (kn > 0) {
@@ -1219,6 +1235,10 @@ int dbg_reader_init(dbg_reader_t *r, uint64_t vmMap, int max_pages) {
 int dbg_reader_read(dbg_reader_t *r, uint64_t addr, void *dst, uint32_t len) {
     if (!r || !dst) return -1;
     if (len > 65536u) return -2;
+    if (g_sc_len && addr >= g_sc_base && (addr - g_sc_base) + len <= g_sc_len) {
+        memcpy(dst, (const void *)(uintptr_t)addr, len);   /* v46 共享缓存别名读 */
+        return 0;
+    }
     uint8_t *out = (uint8_t *)dst;
     uint32_t done = 0;
     while (done < len) {
