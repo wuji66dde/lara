@@ -149,7 +149,7 @@ static int dbg_kobj_read_map_locked(uint64_t vmMap, uint64_t addr, uint8_t *out,
             memset(&e, 0, sizeof(e));
             ds_kreadbuf(ent, &e, sizeof(e));
             if (!e.is_sub_map) break;
-            uint64_t sub = (uint64_t)e.vme_submap;
+            uint64_t sub = ((uint64_t)e.vme_submap) << 2;   /* v44: 62-bit bitfield 起点 bit2，需左移 2 还原成指针 */
             if (!sub) return -1;
             ent = vmmapfindentry(sub, addr);
         }
@@ -546,7 +546,7 @@ static void dbg_expand_submaps(void) {
             struct vmmapentry e; memset(&e, 0, sizeof(e));
             ds_kreadbuf(ent, &e, sizeof(e));
             if (!e.is_sub_map) continue;
-            uint64_t sub = (uint64_t)e.vme_submap;
+            uint64_t sub = ((uint64_t)e.vme_submap) << 2;   /* v44: 62-bit bitfield 起点 bit2，需左移 2 还原成指针 */
             if (!sub) continue;
             vmmapiterateentries(sub, ^(uint64_t s, uint64_t en, uint64_t ent2, BOOL *stop) {
                 if (g_rcount >= DBG_MAX_REGIONS) { *stop = YES; return; }
@@ -1291,7 +1291,7 @@ int dbg_diag_read(uint64_t addr, char *out, size_t outsz) {
                  (int)e.is_sub_map, (unsigned long long)(uint64_t)e.vme_submap, (int)e.vme_kernel_object,
                  (int)e.is_shared, (unsigned)e.vme_object_or_delta, (unsigned long long)(uint64_t)e.vme_offset, (int)e.protection);
             if (!e.is_sub_map) { leaf = e; have_leaf = 1; break; }
-            uint64_t sub = (uint64_t)e.vme_submap;
+            uint64_t sub = ((uint64_t)e.vme_submap) << 2;   /* v44: 62-bit bitfield 起点 bit2，需左移 2 还原成指针 */
             if (!sub) { DIAG("  sub=0\n"); break; }
             ent = vmmapfindentry(sub, addr);
             DIAG("  subfind -> %#llx\n", (unsigned long long)ent);
