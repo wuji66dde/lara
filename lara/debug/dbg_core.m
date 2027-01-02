@@ -105,10 +105,8 @@ static void *dbg_watchdog_thread(void *arg) {
         sleep(3);
         long t = atomic_load(&g_lock_since_ms);
         if (t != 0 && dbg_now_ms() - t > 30000) {
-            fprintf(stderr, "[DBG] lock held >30s, force unlock\n");
-            atomic_store(&g_lock_since_ms, 0);
-            atomic_store(&g_lock_stolen, 1);
-            pthread_mutex_unlock(&g_lock);
+            fprintf(stderr, "[DBG] lock held >30s (watchdog log-only, no force unlock)\n");
+            atomic_store(&g_lock_since_ms, dbg_now_ms());   /* 重新计时，防刷屏；绝不跨线程 unlock */
         }
     }
     return NULL;
@@ -344,7 +342,7 @@ int dbg_attach_pid(pid_t pid) {
                             g_rentry[g_rcount] = entry;
                             g_rcount++;
                         });
-                        dbg_expand_submaps();
+                        /* v45: submap 不在 attach 展开（全量展开会让 attach 超过 30s 拿 watchdog）——改为读失败回退时按需下钻 */
                         g_attach_stage = 7; dbg_scan_modules_locked();
                         g_sres_count = 0;
                     }
@@ -558,7 +556,9 @@ static void dbg_expand_submaps(void) {
 }
 static void dbg_scan_modules_locked(void) {
     g_mod_count = 0;
+    long scan_t0 = dbg_now_ms();
     for (int i = 0; i < g_rcount && g_mod_count < 256; i++) {
+        if (dbg_now_ms() - scan_t0 > 5000) break;   /* v45: 扫描时间预算 5s */
         @try {
             uint64_t rs = g_rstart[i], re = g_rend[i];
             if (re - rs < 0x1000) continue;
