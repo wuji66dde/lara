@@ -1315,10 +1315,22 @@ int dbg_diag_read(uint64_t addr, char *out, size_t outsz) {
                      (unsigned long long)g_rmap[ri], (unsigned long long)g_rentry[ri]);
                 DIAG(" snapshot_entry=%#llx offset_in_region=%#llx\n",
                      (unsigned long long)g_rentry[ri], (unsigned long long)(addr - g_rstart[ri]));
+                /* v54：entry 字段只从快照里已保存、attach 时已成功读过一次的 entry 指针读取（安全） */
+                if (g_rentry[ri] && ds_isvalid(g_rentry[ri])) {
+                    struct vmmapentry e;
+                    memset(&e, 0, sizeof(e));
+                    ds_kreadbuf(g_rentry[ri], &e, sizeof(e));
+                    DIAG(" entry: [%#llx,%#llx) submap=%d sub=%#llx kobj=%d shared=%d or_delta=%#x off=%#llx prot=%d\n",
+                         (unsigned long long)e.links.start, (unsigned long long)e.links.end,
+                         (int)e.is_sub_map, (unsigned long long)((uint64_t)e.vme_submap << 2),
+                         (int)e.vme_kernel_object, (int)e.is_shared,
+                         (unsigned)e.vme_object_or_delta, (unsigned long long)(uint64_t)e.vme_offset,
+                         (int)e.protection);
+                }
             } else {
                 DIAG(" not_in_snapshot\n");
             }
-            DIAG(" note: v53 diag_read is snapshot-only (no kernel reads)\n");
+            DIAG(" note: v54 diag_read reads only snapshot entry (validated at attach)\n");
         }
     } @catch (NSException *ex) {
         DIAG(" exception:%s\n", ex.reason.UTF8String ?: "?");
