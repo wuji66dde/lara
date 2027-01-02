@@ -185,7 +185,9 @@ static int dump_class(W *w, uint64_t cls, const char *filter) {
     /* 类方法在元类（isa）的 ro->baseMethods */
     uint64_t meta = DBG_STRIP_PAC(r64(rd, ctx, cls));
     if (meta && meta != cls) {
-        uint64_t mro = resolve_ro(w, DBG_STRIP_PAC(r64(rd, ctx, meta + 0x20)) & 0xFFFFFFFFFULL);
+        uint64_t md = DBG_STRIP_PAC(r64(rd, ctx, meta + 0x20)) & 0xFFFFFFFFFULL;
+        uint64_t mro = resolve_ro(w, md);
+        if (!mro) mro = md & ~7ULL;   /* 元类 ro 没有 name，plausible 校验会失败 → 退回直指 */
         if (mro) dump_methods(w, DBG_STRIP_PAC(r64(rd, ctx, mro + 0x20)), '+');
     }
     dump_methods(w, DBG_STRIP_PAC(r64(rd, ctx, ro + 0x20)), '-');
