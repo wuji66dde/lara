@@ -142,7 +142,7 @@ static void dump_methods(W *w, uint64_t ml, char sign);
 /* 判断 addr 处是否像一个可读名字串（非空、至少 2 个正常字符） */
 static int plausible_str(W *w, uint64_t addr) {
     if (addr < 0x10000) return 0;
-    char tmp[64];
+    char tmp[24];
     rdstr(w->rd, w->ctx, addr, tmp, (int)sizeof(tmp));
     if (!tmp[0]) return 0;
     int good = 0;
@@ -217,17 +217,16 @@ static void dump_methods(W *w, uint64_t ml, char sign) {
             namep = (uint64_t)((int64_t)e + no);
             {
                 /* name 候选链：直读串 → selref(SEL 指针 @namep) → 相对指针(namep+(int32)r32(namep)) */
-                uint64_t cand = namep;
-                if (!plausible_str(w, cand)) {
-                    uint64_t sel = DBG_STRIP_PAC(r64(rd, ctx, namep));
-                    if (sel >= 0x10000 && plausible_str(w, sel)) cand = sel;
-                    else {
-                        int32_t rel = r32s(rd, ctx, namep);
-                        uint64_t rp = namep + (uint64_t)(int64_t)rel;
-                        if (rp >= 0x10000 && plausible_str(w, rp)) cand = rp;
-                    }
+                uint64_t cand = 0;
+                uint64_t sel = DBG_STRIP_PAC(r64(rd, ctx, namep));     /* v47: 优先 selref（共享缓存 name 基本都是 SEL 指针） */
+                if (sel >= 0x10000 && plausible_str(w, sel)) cand = sel;
+                if (!cand && plausible_str(w, namep)) cand = namep;
+                if (!cand) {
+                    int32_t rel = r32s(rd, ctx, namep);
+                    uint64_t rp = namep + (uint64_t)(int64_t)rel;
+                    if (rp >= 0x10000 && plausible_str(w, rp)) cand = rp;
                 }
-                namep = cand;
+                if (cand) namep = cand;
             }
             rdstr(rd, ctx, (uint64_t)((int64_t)(e + 4) + to), types, (int)sizeof(types));
             imp = (uint64_t)((int64_t)(e + 8) + io);

@@ -1228,7 +1228,7 @@ int dbg_reader_init(dbg_reader_t *r, uint64_t vmMap, int max_pages) {
     r->vmMap = vmMap ? vmMap : g_ctx.vmMap;
     if (max_pages <= 0 || max_pages > DBG_RD_MAXP) max_pages = DBG_RD_MAXP;
     r->max_pages = max_pages;
-    r->max_reads = 4096;
+    r->max_reads = 65536;   /* v47: 4096 会被候选链探测耗尽 → 后续读全 -6 */
     return 0;
 }
 
