@@ -1295,7 +1295,7 @@ void dbg_reader_free(dbg_reader_t *r) {
     r->n = 0;
 }
 
-/* ---------- v43 只读诊断（v51 全量异常兜底，锁必释放） ---------- */
+/* ---------- v53 diag_read：只读快照，绝不发任何内核读（避免非法 kaddr 把内核读崩 → 设备重启） ---------- */
 int dbg_diag_read(uint64_t addr, char *out, size_t outsz) {
     if (!out || outsz == 0) return -2;
     out[0] = 0;
@@ -1309,45 +1309,16 @@ int dbg_diag_read(uint64_t addr, char *out, size_t outsz) {
             uint64_t page = addr & ~((uint64_t)DBG_PAGE - 1);
             int ri = dbg_region_idx(page);
             DIAG("addr=%#llx page=%#llx ri=%d rcount=%d\n", (unsigned long long)addr, (unsigned long long)page, ri, g_rcount);
-            if (ri >= 0) DIAG(" region=[%#llx,%#llx) rmap=%#llx rentry=%#llx\n",
-                              (unsigned long long)g_rstart[ri], (unsigned long long)g_rend[ri],
-                              (unsigned long long)g_rmap[ri], (unsigned long long)g_rentry[ri]);
-            struct vmmapentry leaf;
-            memset(&leaf, 0, sizeof(leaf));
-            int have_leaf = 0;
-            uint64_t ent = vmmapfindentry(g_ctx.vmMap, addr);
-            DIAG(" findentry=%#llx\n", (unsigned long long)ent);
-            if (ent) {
-                struct vmmapentry e;
-                memset(&e, 0, sizeof(e));
-                ds_kreadbuf(ent, &e, sizeof(e));
-                DIAG(" L0 ent=%#llx [%#llx,%#llx) submap=%d sub=%#llx kobj=%d shared=%d or_delta=%#x off=%#llx prot=%d\n",
-                     (unsigned long long)ent, (unsigned long long)e.links.start, (unsigned long long)e.links.end,
-                     (int)e.is_sub_map, (unsigned long long)((uint64_t)e.vme_submap << 2), (int)e.vme_kernel_object,
-                     (int)e.is_shared, (unsigned)e.vme_object_or_delta, (unsigned long long)(uint64_t)e.vme_offset, (int)e.protection);
-                leaf = e; have_leaf = 1;
+            if (ri >= 0) {
+                DIAG(" region=[%#llx,%#llx) rmap=%#llx rentry=%#llx\n",
+                     (unsigned long long)g_rstart[ri], (unsigned long long)g_rend[ri],
+                     (unsigned long long)g_rmap[ri], (unsigned long long)g_rentry[ri]);
+                DIAG(" snapshot_entry=%#llx offset_in_region=%#llx\n",
+                     (unsigned long long)g_rentry[ri], (unsigned long long)(addr - g_rstart[ri]));
+            } else {
+                DIAG(" not_in_snapshot\n");
             }
-            if (have_leaf) {
-                struct vmpackingparams pp;
-                memset(&pp, 0, sizeof(pp));
-                pp.vmpp_base = VM_MIN_KERNEL_ADDRESS; pp.vmpp_bits = 31; pp.vmpp_shift = 6;
-                pp.vmpp_base_relative = VM_PACKING_IS_BASE_RELATIVE(&pp) ? 1 : 0;
-                uint64_t obj = vmunpackptr((uint64_t)leaf.vme_object_or_delta, &pp);
-                uint64_t eoff = (addr - leaf.links.start) + ((uint64_t)leaf.vme_offset << 12);
-                DIAG(" unpack: obj=%#llx isvalid=%d eoff=%#llx base_rel=%d\n", (unsigned long long)obj, (int)ds_isvalid(obj), (unsigned long long)eoff, (int)pp.vmpp_base_relative);
-                if (ds_isvalid(obj) && ds_isvalid(obj + eoff)) {
-                    uint8_t tmp[8];
-                    memset(tmp, 0, sizeof(tmp));
-                    ds_kreadbuf(obj + eoff, tmp, 8);
-                    DIAG(" kread8=%02x%02x%02x%02x%02x%02x%02x%02x\n", tmp[0], tmp[1], tmp[2], tmp[3], tmp[4], tmp[5], tmp[6], tmp[7]);
-                }
-            }
-            struct vmshmem sm = dbg_map_page_safe(g_ctx.vmMap, page);
-            DIAG(" map_page_safe used=%d local=%#llx port=%#llx\n", (int)sm.used, (unsigned long long)sm.localAddress, (unsigned long long)sm.port);
-            if (sm.used) dbg_page_unmap(&sm);
-            uint8_t kb[8] = {0};
-            int kr = dbg_kobj_read_map_locked(g_ctx.vmMap, addr, kb, 8);
-            DIAG(" kobj_read=%d\n", kr);
+            DIAG(" note: v53 diag_read is snapshot-only (no kernel reads)\n");
         }
     } @catch (NSException *ex) {
         DIAG(" exception:%s\n", ex.reason.UTF8String ?: "?");
