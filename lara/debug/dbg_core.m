@@ -39,7 +39,7 @@ __attribute__((constructor)) static void dbg_init_sc(void) {
 #define DBG_PAGE        0x4000u
 #define DBG_MAX_READ    (1024u * 1024u)
 #define DBG_MAX_THREADS 256
-#define DBG_MAX_REGIONS 2048
+#define DBG_MAX_REGIONS 8192
 #define DBG_MAX_BP      64
 
 typedef struct {
@@ -166,6 +166,7 @@ static int dbg_kobj_read_map_locked(uint64_t vmMap, uint64_t addr, uint8_t *out,
         if (!ds_isvalid(obj)) return -1;
         uint64_t objoffs = ((uint64_t)e.vme_offset) << 12;
         uint64_t eoff = (addr - e.links.start) + objoffs;
+        if (!ds_isvalid(obj + eoff)) return -1;
         uint32_t maxc = (uint32_t)(DBG_PAGE - (eoff & (DBG_PAGE - 1)));
         if (want > maxc) want = maxc;
         if (want == 0) return -1;
@@ -178,6 +179,13 @@ static int dbg_kobj_read_map_locked(uint64_t vmMap, uint64_t addr, uint8_t *out,
 
 /* 找到包含 a 的快照区间索引；-1 = 不在任何区间 */
 static int dbg_region_idx(uint64_t a) {
+    /* v51：区间按 start 升序（vm_map entry 链表有序）→ 二分查找；未命中退回线性兜底 */
+    int lo = 0, hi = g_rcount - 1, ans = -1;
+    while (lo <= hi) {
+        int mid = (lo + hi) >> 1;
+        if (g_rstart[mid] <= a) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    if (ans >= 0 && a < g_rend[ans]) return ans;
     for (int i = 0; i < g_rcount; i++) if (a >= g_rstart[i] && a < g_rend[i]) return i;
     return -1;
 }
@@ -185,23 +193,22 @@ static int dbg_region_idx(uint64_t a) {
 static struct vmshmem dbg_map_page_safe(uint64_t vmMap, uint64_t addr) {
     struct vmshmem s;
     memset(&s, 0, sizeof(s));
-    /* 安全闸1：只对 attach 时快照区间内的地址做 vmmapremotepage（垃圾/越界地址直接跳过） */
-    int ri = -1;
-    if (vmMap == g_ctx.vmMap) {
-        ri = dbg_region_idx(addr);
-        if (ri < 0) { atomic_fetch_add(&g_map_skip, 1); return s; }
-    }
-    /* 安全闸2：该地址所属 entry 若是 submap / kernel_object，vmmapremotepage 会改写我们自己的 vm_map（崩溃源），直接跳过 */
-    if (ri >= 0 && g_rentry[ri]) {
-        @try {
+    @try {
+        /* 安全闸1：只对 attach 时快照区间内的地址做 vmmapremotepage（垃圾/越界地址直接跳过） */
+        int ri = -1;
+        if (vmMap == g_ctx.vmMap) {
+            ri = dbg_region_idx(addr);
+            if (ri < 0) { atomic_fetch_add(&g_map_skip, 1); return s; }
+        }
+        /* 安全闸2：该地址所属 entry 若是 submap / kernel_object，vmmapremotepage 会改写我们自己的 vm_map（崩溃源），直接跳过 */
+        if (ri >= 0 && g_rentry[ri]) {
             struct vmmapentry e;
             memset(&e, 0, sizeof(e));
             ds_kreadbuf(g_rentry[ri], &e, sizeof(e));
             if (e.vme_kernel_object || e.is_sub_map) { atomic_fetch_add(&g_map_skip, 1); return s; }
-        } @catch (NSException *ex) { atomic_fetch_add(&g_map_skip, 1); return s; }
-    }
-    @try { s = vmmapremotepage((ri >= 0 && g_rmap[ri]) ? g_rmap[ri] : vmMap, addr); }   /* 用该区间自己的 map 句柄（submap 展开区 → 子 map） */
-    @catch (NSException *e) { s.used = 0; s.localAddress = 0; s.port = 0; g_map_skip++; }
+        }
+        s = vmmapremotepage((ri >= 0 && g_rmap[ri]) ? g_rmap[ri] : vmMap, addr);
+    } @catch (NSException *e) { s.used = 0; s.localAddress = 0; s.port = 0; g_map_skip++; }
     return s;
 }
 int dbg_map_skipped(void) { return g_map_skip; }
@@ -310,6 +317,32 @@ static int dbg_mem_write_locked(uint64_t addr, const void *buf, uint32_t len) {
     return 0;
 }
 
+/* v51：attach 快照回调（安全遍历，无 block） */
+static int dbg_snap_cb(uint64_t start, uint64_t end, uint64_t entry, void *ctx) {
+    (void)ctx;
+    if (g_rcount >= DBG_MAX_REGIONS) return 1;
+    if (start == 0 || start >= 0xffffff8000000000ULL) return 0;
+    if (end <= start) return 0;
+    g_rstart[g_rcount] = start;
+    g_rend[g_rcount]   = end;
+    g_rmap[g_rcount]   = g_ctx.vmMap;
+    g_rentry[g_rcount] = entry;
+    g_rcount++;
+    return 0;
+}
+
+/* v51：区间列表回调（search 用） */
+typedef struct { uint64_t *rss; uint64_t *ree; int n; } dbg_rlist_t;
+static int dbg_rlist_cb(uint64_t s, uint64_t e, uint64_t entry, void *ctx) {
+    (void)entry;
+    dbg_rlist_t *rl = (dbg_rlist_t *)ctx;
+    if (rl->n >= DBG_MAX_REGIONS) return 1;
+    if (s == 0 || s >= 0xffffff8000000000ULL) return 0;
+    if (e <= s) return 0;
+    rl->rss[rl->n] = s; rl->ree[rl->n] = e; rl->n++;
+    return 0;
+}
+
 /* ---------- 附加 / 分离 ---------- */
 
 int dbg_attach_pid(pid_t pid) {
@@ -340,16 +373,7 @@ int dbg_attach_pid(pid_t pid) {
                             g_threads[g_thread_count++] = cur;
                             cur = ds_kread64(cur + off_thread_task_threads_next);
                         }
-                        g_attach_stage = 6; vmmapiterateentries(vmMap, ^(uint64_t start, uint64_t end, uint64_t entry, BOOL *stop) {
-                            if (g_rcount >= DBG_MAX_REGIONS) { *stop = YES; return; }
-                            if (start == 0 || start >= 0xffffff8000000000ULL) return;
-                            if (end <= start) return;
-                            g_rstart[g_rcount] = start;
-                            g_rend[g_rcount]   = end;
-                            g_rmap[g_rcount]   = vmMap;
-                            g_rentry[g_rcount] = entry;
-                            g_rcount++;
-                        });
+                        g_attach_stage = 6; vmmapforeach_safe(vmMap, dbg_snap_cb, NULL, DBG_MAX_REGIONS);
                         /* v45: submap 不在 attach 展开（全量展开会让 attach 超过 30s 拿 watchdog）——改为读失败回退时按需下钻 */
                         g_attach_stage = 7; dbg_scan_modules_locked();
                         g_sres_count = 0;
@@ -783,20 +807,17 @@ int dbg_search_start_ex(uint64_t start, uint64_t end, int type, int cmp,
     uint64_t *rss = (uint64_t *)malloc(sizeof(uint64_t) * DBG_MAX_REGIONS);
     uint64_t *ree = (uint64_t *)malloc(sizeof(uint64_t) * DBG_MAX_REGIONS);
     if (!rss || !ree) { free(rss); free(ree); g_search_busy = 0; return -9; }
-    __block int rcount = 0;
+    int rcount = 0;
     uint64_t vmMap = 0;
 
     dbg_global_lock();
     if (!g_ctx.valid) { dbg_global_unlock(); g_search_busy = 0; return -1; }
     vmMap = g_ctx.vmMap;
-    @try {
-        vmmapiterateentries(vmMap, ^(uint64_t s, uint64_t e, uint64_t entry, BOOL *stop) {
-            if (rcount >= DBG_MAX_REGIONS) { *stop = YES; return; }
-            if (s == 0 || s >= 0xffffff8000000000ULL) return;
-            if (e <= s) return;
-            rss[rcount] = s; ree[rcount] = e; rcount++;
-        });
-    } @catch (NSException *e) { g_map_skip++; }
+    {
+        dbg_rlist_t rl = { rss, ree, 0 };
+        vmmapforeach_safe(vmMap, dbg_rlist_cb, &rl, DBG_MAX_REGIONS);
+        rcount = rl.n;
+    }
     g_sres_count = 0;
     dbg_global_unlock();
 
@@ -934,19 +955,16 @@ int dbg_search_bytes(uint64_t start, uint64_t end, const uint8_t *pat, const uin
     uint64_t *rss = (uint64_t *)malloc(sizeof(uint64_t) * DBG_MAX_REGIONS);
     uint64_t *ree = (uint64_t *)malloc(sizeof(uint64_t) * DBG_MAX_REGIONS);
     if (!rss || !ree) { free(rss); free(ree); g_search_busy = 0; return -9; }
-    __block int rcount = 0;
+    int rcount = 0;
     uint64_t vmMap = 0;
     dbg_global_lock();
     if (!g_ctx.valid) { dbg_global_unlock(); g_search_busy = 0; free(pbuf); free(mbuf); return -1; }
     vmMap = g_ctx.vmMap;
-    @try {
-        vmmapiterateentries(vmMap, ^(uint64_t s, uint64_t e, uint64_t entry, BOOL *stop) {
-            if (rcount >= DBG_MAX_REGIONS) { *stop = YES; return; }
-            if (s == 0 || s >= 0xffffff8000000000ULL) return;
-            if (e <= s) return;
-            rss[rcount] = s; ree[rcount] = e; rcount++;
-        });
-    } @catch (NSException *e) { g_map_skip++; }
+    {
+        dbg_rlist_t rl = { rss, ree, 0 };
+        vmmapforeach_safe(vmMap, dbg_rlist_cb, &rl, DBG_MAX_REGIONS);
+        rcount = rl.n;
+    }
     g_sres_count = 0;
     dbg_global_unlock();
 
@@ -1274,57 +1292,63 @@ void dbg_reader_free(dbg_reader_t *r) {
     r->n = 0;
 }
 
-/* ---------- v43 只读诊断：共享缓存页 entry 链逐级返回 ---------- */
+/* ---------- v43 只读诊断（v51 全量异常兜底，锁必释放） ---------- */
 int dbg_diag_read(uint64_t addr, char *out, size_t outsz) {
     if (!out || outsz == 0) return -2;
     out[0] = 0;
     size_t used = 0;
 #define DIAG(...) do { int _n = snprintf(out + used, outsz - used, __VA_ARGS__); if (_n > 0 && used + (size_t)_n < outsz) used += (size_t)_n; } while (0)
     dbg_global_lock();
-    if (!g_ctx.valid) { dbg_global_unlock(); DIAG("not attached\n"); return -1; }
-    uint64_t page = addr & ~((uint64_t)DBG_PAGE - 1);
-    int ri = dbg_region_idx(page);
-    DIAG("addr=%#llx page=%#llx ri=%d rcount=%d\n", (unsigned long long)addr, (unsigned long long)page, ri, g_rcount);
-    if (ri >= 0) DIAG(" region=[%#llx,%#llx) rmap=%#llx rentry=%#llx\n",
-                      (unsigned long long)g_rstart[ri], (unsigned long long)g_rend[ri],
-                      (unsigned long long)g_rmap[ri], (unsigned long long)g_rentry[ri]);
-    struct vmmapentry leaf;
-    memset(&leaf, 0, sizeof(leaf));
-    int have_leaf = 0;
     @try {
-        uint64_t ent = vmmapfindentry(g_ctx.vmMap, addr);
-        DIAG(" findentry(top)=%#llx\n", (unsigned long long)ent);
-        for (int d = 0; d < 4 && ent; d++) {
-            struct vmmapentry e;
-            memset(&e, 0, sizeof(e));
-            ds_kreadbuf(ent, &e, sizeof(e));
-            DIAG(" L%d ent=%#llx [%#llx,%#llx) submap=%d sub=%#llx kobj=%d shared=%d or_delta=%#x off=%#llx prot=%d\n",
-                 d, (unsigned long long)ent, (unsigned long long)e.links.start, (unsigned long long)e.links.end,
-                 (int)e.is_sub_map, (unsigned long long)(uint64_t)e.vme_submap, (int)e.vme_kernel_object,
-                 (int)e.is_shared, (unsigned)e.vme_object_or_delta, (unsigned long long)(uint64_t)e.vme_offset, (int)e.protection);
-            leaf = e; have_leaf = 1; break;   /* v49: 不下钻 submap */
+        if (!g_ctx.valid) {
+            DIAG("not attached\n");
+        } else {
+            uint64_t page = addr & ~((uint64_t)DBG_PAGE - 1);
+            int ri = dbg_region_idx(page);
+            DIAG("addr=%#llx page=%#llx ri=%d rcount=%d\n", (unsigned long long)addr, (unsigned long long)page, ri, g_rcount);
+            if (ri >= 0) DIAG(" region=[%#llx,%#llx) rmap=%#llx rentry=%#llx\n",
+                              (unsigned long long)g_rstart[ri], (unsigned long long)g_rend[ri],
+                              (unsigned long long)g_rmap[ri], (unsigned long long)g_rentry[ri]);
+            struct vmmapentry leaf;
+            memset(&leaf, 0, sizeof(leaf));
+            int have_leaf = 0;
+            uint64_t ent = vmmapfindentry(g_ctx.vmMap, addr);
+            DIAG(" findentry=%#llx\n", (unsigned long long)ent);
+            if (ent) {
+                struct vmmapentry e;
+                memset(&e, 0, sizeof(e));
+                ds_kreadbuf(ent, &e, sizeof(e));
+                DIAG(" L0 ent=%#llx [%#llx,%#llx) submap=%d sub=%#llx kobj=%d shared=%d or_delta=%#x off=%#llx prot=%d\n",
+                     (unsigned long long)ent, (unsigned long long)e.links.start, (unsigned long long)e.links.end,
+                     (int)e.is_sub_map, (unsigned long long)((uint64_t)e.vme_submap << 2), (int)e.vme_kernel_object,
+                     (int)e.is_shared, (unsigned)e.vme_object_or_delta, (unsigned long long)(uint64_t)e.vme_offset, (int)e.protection);
+                leaf = e; have_leaf = 1;
+            }
+            if (have_leaf) {
+                struct vmpackingparams pp;
+                memset(&pp, 0, sizeof(pp));
+                pp.vmpp_base = VM_MIN_KERNEL_ADDRESS; pp.vmpp_bits = 31; pp.vmpp_shift = 6;
+                pp.vmpp_base_relative = VM_PACKING_IS_BASE_RELATIVE(&pp) ? 1 : 0;
+                uint64_t obj = vmunpackptr((uint64_t)leaf.vme_object_or_delta, &pp);
+                uint64_t eoff = (addr - leaf.links.start) + ((uint64_t)leaf.vme_offset << 12);
+                DIAG(" unpack: obj=%#llx isvalid=%d eoff=%#llx base_rel=%d\n", (unsigned long long)obj, (int)ds_isvalid(obj), (unsigned long long)eoff, (int)pp.vmpp_base_relative);
+                if (ds_isvalid(obj) && ds_isvalid(obj + eoff)) {
+                    uint8_t tmp[8];
+                    memset(tmp, 0, sizeof(tmp));
+                    ds_kreadbuf(obj + eoff, tmp, 8);
+                    DIAG(" kread8=%02x%02x%02x%02x%02x%02x%02x%02x\n", tmp[0], tmp[1], tmp[2], tmp[3], tmp[4], tmp[5], tmp[6], tmp[7]);
+                }
+            }
+            struct vmshmem sm = dbg_map_page_safe(g_ctx.vmMap, page);
+            DIAG(" map_page_safe used=%d local=%#llx port=%#llx\n", (int)sm.used, (unsigned long long)sm.localAddress, (unsigned long long)sm.port);
+            if (sm.used) dbg_page_unmap(&sm);
+            uint8_t kb[8] = {0};
+            int kr = dbg_kobj_read_map_locked(g_ctx.vmMap, addr, kb, 8);
+            DIAG(" kobj_read=%d\n", kr);
         }
-    } @catch (NSException *ex) { DIAG(" exception:%s\n", ex.reason.UTF8String ?: "?"); }
-    if (have_leaf) {
-        struct vmpackingparams pp;
-        memset(&pp, 0, sizeof(pp));
-        pp.vmpp_base = VM_MIN_KERNEL_ADDRESS; pp.vmpp_bits = 31; pp.vmpp_shift = 6;
-        pp.vmpp_base_relative = VM_PACKING_IS_BASE_RELATIVE(&pp) ? 1 : 0;
-        uint64_t obj = vmunpackptr((uint64_t)leaf.vme_object_or_delta, &pp);
-        uint64_t eoff = (addr - leaf.links.start) + ((uint64_t)leaf.vme_offset << 12);
-        DIAG(" unpack: obj=%#llx isvalid=%d eoff=%#llx base_rel=%d\n", (unsigned long long)obj, (int)ds_isvalid(obj), (unsigned long long)eoff, (int)pp.vmpp_base_relative);
-        if (ds_isvalid(obj)) {
-            uint8_t tmp[8];
-            ds_kreadbuf(obj + eoff, tmp, 8);
-            DIAG(" kread8=%02x%02x%02x%02x%02x%02x%02x%02x\n", tmp[0], tmp[1], tmp[2], tmp[3], tmp[4], tmp[5], tmp[6], tmp[7]);
-        }
+    } @catch (NSException *ex) {
+        DIAG(" exception:%s\n", ex.reason.UTF8String ?: "?");
     }
-    struct vmshmem sm = dbg_map_page_safe(g_ctx.vmMap, page);
-    DIAG(" map_page_safe used=%d local=%#llx port=%#llx\n", (int)sm.used, (unsigned long long)sm.localAddress, (unsigned long long)sm.port);
-    if (sm.used) dbg_page_unmap(&sm);
-    uint8_t kb[8] = {0};
-    int kr = dbg_kobj_read_map_locked(g_ctx.vmMap, addr, kb, 8);
-    DIAG(" kobj_read=%d\n", kr);
     dbg_global_unlock();
     return 0;
 }
