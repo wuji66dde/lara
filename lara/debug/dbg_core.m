@@ -95,6 +95,18 @@ static long dbg_now_ms(void) {
     return (long)(ts.tv_sec * 1000L + ts.tv_nsec / 1000000L);
 }
 
+/* v57：CPU 节流 —— iOS 对进程有 CPU 限制（>80% 持续 60s → cpu_resource_fatal 直接杀进程，
+ * 2027-01-02 21:32 的 crash 报告就是这么死的：48s 100% CPU）。
+ * 长循环（search / dump）里每 ~15ms 主动睡 5ms，把占用压到 ~75% 以下，并保持可取消。 */
+static void dbg_throttle(long *last_ms) {
+    long now = dbg_now_ms();
+    if (*last_ms == 0) { *last_ms = now; return; }
+    if (now - *last_ms >= 15) {
+        usleep(5000);
+        *last_ms = dbg_now_ms();
+    }
+}
+
 void dbg_global_lock(void) {
     pthread_mutex_lock(&g_lock);
     atomic_store(&g_lock_since_ms, dbg_now_ms());
@@ -823,6 +835,7 @@ int dbg_search_start_ex(uint64_t start, uint64_t end, int type, int cmp,
 
     uint8_t *buf = (uint8_t *)malloc(DBG_PAGE);
     if (!buf) { g_search_busy = 0; return -9; }
+    long thr_last = 0;
 
     for (int ri = 0; ri < rcount && g_sres_count < DBG_SEARCH_MAX && !g_search_cancel; ri++) {
         g_search_pct = (rcount > 1) ? (ri * 100 / rcount) : 0;
@@ -833,6 +846,7 @@ int dbg_search_start_ex(uint64_t start, uint64_t end, int type, int cmp,
 
         uint64_t page = rs & ~((uint64_t)DBG_PAGE - 1);
         while (page < re && g_sres_count < DBG_SEARCH_MAX && !g_search_cancel) {
+            dbg_throttle(&thr_last);
             int okmap = 0;
             dbg_global_lock();
             struct vmshmem s = dbg_map_page_safe(vmMap, page);
@@ -970,6 +984,7 @@ int dbg_search_bytes(uint64_t start, uint64_t end, const uint8_t *pat, const uin
 
     uint8_t *buf = (uint8_t *)malloc(DBG_PAGE);
     if (!buf) { g_search_busy = 0; free(pbuf); free(mbuf); return -9; }
+    long thr_last = 0;
 
     for (int ri = 0; ri < rcount && g_sres_count < DBG_SEARCH_MAX && !g_search_cancel; ri++) {
         g_search_pct = (rcount > 1) ? (ri * 100 / rcount) : 0;
@@ -980,6 +995,7 @@ int dbg_search_bytes(uint64_t start, uint64_t end, const uint8_t *pat, const uin
 
         uint64_t page = rs & ~((uint64_t)DBG_PAGE - 1);
         while (page < re && g_sres_count < DBG_SEARCH_MAX && !g_search_cancel) {
+            dbg_throttle(&thr_last);
             int okmap = 0;
             dbg_global_lock();
             struct vmshmem s = dbg_map_page_safe(vmMap, page);
@@ -1086,7 +1102,9 @@ int dbg_dump(uint64_t addr, uint32_t len, const char *path) {
     uint8_t *buf = (uint8_t *)malloc(0x10000);
     if (!buf) { fclose(f); return -9; }
     uint32_t done = 0;
+    long thr_last = 0;
     while (done < len) {
+        dbg_throttle(&thr_last);
         uint32_t n = (len - done > 0x10000) ? 0x10000 : (len - done);
         int r = dbg_mem_read(addr + done, buf, n);
         if (r != 0) memset(buf, 0, n);
