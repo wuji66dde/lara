@@ -151,18 +151,24 @@ static int plausible_str(W *w, uint64_t addr) {
 }
 
 /* bits 可能是 class_ro_t 直指，也可能是 class_rw_t（ro 在其 +8）：按名字可读性自适应 */
+/* ro 候选链：① bits 直指 class_ro_t ② bits = class_rw_t（ro 在 +8）③ ro_or_rw_ext 带 tag 位（低 bit=1 → class_rw_ext_t，ro 在其 +8）。
+ * 逐个验证候选的 name(+24) 是否为可读串；都不行返回 0（跳过该类，不输出错名）。 */
 static uint64_t resolve_ro(W *w, uint64_t bits) {
     dbg_rd_fn rd = w->rd; void *ctx = w->ctx;
     uint64_t b = bits & ~7ULL;
     if (!b) return 0;
-    uint64_t nm = DBG_STRIP_PAC(r64(rd, ctx, b + 24));
-    if (plausible_str(w, nm)) return b;
-    uint64_t rwe = DBG_STRIP_PAC(r64(rd, ctx, b + 8)) & ~7ULL;
-    if (rwe) {
-        uint64_t nm2 = DBG_STRIP_PAC(r64(rd, ctx, rwe + 24));
-        if (plausible_str(w, nm2)) return rwe;
+    if (plausible_str(w, DBG_STRIP_PAC(r64(rd, ctx, b + 24)))) return b;
+    uint64_t v = DBG_STRIP_PAC(r64(rd, ctx, b + 8));
+    if (v) {
+        uint64_t c2 = v & ~7ULL;
+        if (c2 && plausible_str(w, DBG_STRIP_PAC(r64(rd, ctx, c2 + 24)))) return c2;
+        if (v & 1ULL) {
+            uint64_t rwe = v & ~1ULL;
+            uint64_t c3 = DBG_STRIP_PAC(r64(rd, ctx, rwe + 8)) & ~7ULL;
+            if (c3 && plausible_str(w, DBG_STRIP_PAC(r64(rd, ctx, c3 + 24)))) return c3;
+        }
     }
-    return b;
+    return 0;
 }
 
 static int dump_class(W *w, uint64_t cls, const char *filter) {
@@ -208,11 +214,15 @@ static void dump_methods(W *w, uint64_t ml, char sign) {
             int32_t io = r32s(rd, ctx, e + 8);
             namep = (uint64_t)((int64_t)e + no);
             {
-                char probe[4];
-                rdstr(rd, ctx, namep, probe, (int)sizeof(probe));
-                if (!probe[0] || probe[0] == '?') {
-                    uint64_t sel = DBG_STRIP_PAC(r64(rd, ctx, namep));
-                    if (sel >= 0x10000) namep = sel;
+                /* namep 可能是 selref 槽（槽里是 8 字节 SEL 指针）：若二次解引用指向可读串就用它，否则按直指字符串 */
+                uint64_t sel = DBG_STRIP_PAC(r64(rd, ctx, namep));
+                if (sel >= 0x10000 && plausible_str(w, sel)) namep = sel;
+                else if (!plausible_str(w, namep)) {
+                    char probe[4];
+                    rdstr(rd, ctx, namep, probe, (int)sizeof(probe));
+                    if (!probe[0] || probe[0] == '?') {
+                        if (sel >= 0x10000) namep = sel;
+                    }
                 }
             }
             rdstr(rd, ctx, (uint64_t)((int64_t)(e + 4) + to), types, (int)sizeof(types));
