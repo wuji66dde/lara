@@ -149,19 +149,11 @@ static void dbg_reset_skip_counters(void) {
 static int dbg_kobj_read_map_locked(uint64_t vmMap, uint64_t addr, uint8_t *out, uint32_t want) {
     @try {
         uint64_t ent = vmmapfindentry(vmMap, addr);
+        if (!ent) return -1;
         struct vmmapentry e;
         memset(&e, 0, sizeof(e));
-        int d = 0;
-        for (; d < 4; d++) {   /* submap 逐层下钻到 leaf entry */
-            if (!ent) return -1;
-            memset(&e, 0, sizeof(e));
-            ds_kreadbuf(ent, &e, sizeof(e));
-            if (!e.is_sub_map) break;
-            uint64_t sub = ((uint64_t)e.vme_submap) << 2;   /* v44: 62-bit bitfield 起点 bit2，需左移 2 还原成指针 */
-            if (!sub) return -1;
-            ent = vmmapfindentry(sub, addr);
-        }
-        if (d >= 4 || !ent || e.is_sub_map) return -1;
+        ds_kreadbuf(ent, &e, sizeof(e));
+        if (!e.vme_kernel_object || e.is_sub_map) return -1;   /* v49: 不做 submap 下钻（v44/v45 证明会崩） */
         /* v42：不再限 kernel_object —— 普通 entry / 共享缓存 entry 同样按
            obj=vmunpackptr(vme_object_or_delta), addr=obj+(vme_offset<<12)+(addr-entry.start) 内核直读（只读） */
         struct vmpackingparams pp;
@@ -205,7 +197,7 @@ static struct vmshmem dbg_map_page_safe(uint64_t vmMap, uint64_t addr) {
             struct vmmapentry e;
             memset(&e, 0, sizeof(e));
             ds_kreadbuf(g_rentry[ri], &e, sizeof(e));
-            if (e.vme_kernel_object) { atomic_fetch_add(&g_map_skip, 1); return s; }
+            if (e.vme_kernel_object || e.is_sub_map) { atomic_fetch_add(&g_map_skip, 1); return s; }
         } @catch (NSException *ex) { atomic_fetch_add(&g_map_skip, 1); return s; }
     }
     @try { s = vmmapremotepage((ri >= 0 && g_rmap[ri]) ? g_rmap[ri] : vmMap, addr); }   /* 用该区间自己的 map 句柄（submap 展开区 → 子 map） */
@@ -1210,7 +1202,7 @@ static int dbg_fetch_page_into(uint64_t vmMap, uint64_t page, void *out) {
             struct vmmapentry e;
             memset(&e, 0, sizeof(e));
             ds_kreadbuf(g_rentry[ri], &e, sizeof(e));
-            if (e.vme_kernel_object) { atomic_fetch_add(&g_map_skip, 1); return -3; }
+            if (e.vme_kernel_object || e.is_sub_map) { atomic_fetch_add(&g_map_skip, 1); return -3; }
         } @catch (NSException *ex) { atomic_fetch_add(&g_map_skip, 1); return -3; }
     }
     dbg_global_lock();
@@ -1310,11 +1302,7 @@ int dbg_diag_read(uint64_t addr, char *out, size_t outsz) {
                  d, (unsigned long long)ent, (unsigned long long)e.links.start, (unsigned long long)e.links.end,
                  (int)e.is_sub_map, (unsigned long long)(uint64_t)e.vme_submap, (int)e.vme_kernel_object,
                  (int)e.is_shared, (unsigned)e.vme_object_or_delta, (unsigned long long)(uint64_t)e.vme_offset, (int)e.protection);
-            if (!e.is_sub_map) { leaf = e; have_leaf = 1; break; }
-            uint64_t sub = ((uint64_t)e.vme_submap) << 2;   /* v44: 62-bit bitfield 起点 bit2，需左移 2 还原成指针 */
-            if (!sub) { DIAG("  sub=0\n"); break; }
-            ent = vmmapfindentry(sub, addr);
-            DIAG("  subfind -> %#llx\n", (unsigned long long)ent);
+            leaf = e; have_leaf = 1; break;   /* v49: 不下钻 submap */
         }
     } @catch (NSException *ex) { DIAG(" exception:%s\n", ex.reason.UTF8String ?: "?"); }
     if (have_leaf) {
