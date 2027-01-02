@@ -1119,7 +1119,10 @@ static int g_watch_thr_started = 0;
 static void *dbg_watch_thread(void *arg) {
     (void)arg;
     for (;;) {
-        if (atomic_load(&g_watch_run) && g_ctx.valid) dbg_watch_poll();
+        if (atomic_load(&g_watch_run)) {
+            @try { if (g_ctx.valid) dbg_watch_poll(); }
+            @catch (NSException *ex) {}   /* v52: 后台线程里绝不放过异常（未捕获异常 = 进程 abort/闪退） */
+        }
         int ms = atomic_load(&g_watch_interval);
         if (ms < 50) ms = 50;
         usleep((useconds_t)ms * 1000);
